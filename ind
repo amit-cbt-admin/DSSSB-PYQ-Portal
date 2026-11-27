@@ -1534,7 +1534,7 @@ textarea, input[type="text"], input[type="date"], input[type="number"] { width: 
 textarea:focus, input[type="text"]:focus, input[type="date"]:focus, input[type="number"]:focus { border-color: var(--primary); }
 textarea { height: 120px; resize: none; }
 
-#toast { display: none; position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); background: var(--text-main); color: var(--bg-card); padding: 12px 24px; border-radius: 30px; z-index: 9999; font-size: 13px; font-weight: 700; box-shadow: 0 10px 30px rgba(0,0,0,0.2); animation: fadeInOut 2.5s forwards; white-space: nowrap; }
+#toast { display: none; position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); background: var(--text-main); color: var(--bg-card); padding: 12px 24px; border-radius: 30px; z-index: 999999; font-size: 13px; font-weight: 700; box-shadow: 0 10px 30px rgba(0,0,0,0.2); animation: fadeInOut 2.5s forwards; white-space: nowrap; }
 @keyframes fadeInOut { 0% { opacity: 0; bottom: 80px; } 15% { opacity: 1; bottom: 90px; } 85% { opacity: 1; bottom: 90px; } 100% { opacity: 0; bottom: 80px; } }
 
 #updateToast { display: none; position: fixed; bottom: 80px; left: 50%; transform: translateX(-50%); background: var(--primary); color: var(--bg-card); padding: 12px 24px; border-radius: 30px; z-index: 99999; font-size: 13px; font-weight: 800; box-shadow: 0 10px 30px rgba(0,0,0,0.3); align-items: center; gap: 12px; animation: fadeIn 0.5s forwards; white-space: nowrap; border: 2px solid var(--primary-light); }
@@ -1794,6 +1794,7 @@ body.dark-mode {
 </div>
 
 <div id="appLoginModal" class="full-overlay" style="display:none;">
+    <div id="authErrorBanner" style="display:none; width:100%; max-width:400px; background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; padding:12px 14px; border-radius:12px; font-size:13px; font-weight:700; margin-bottom:14px; text-align:center;"></div>
     <!-- Step 1: User Verification -->
     <div class="login-card" id="authStep1">
         <div style="font-size:50px; margin-bottom:15px;">🛡️</div>
@@ -2375,436 +2376,714 @@ body.dark-mode {
   // Duplicate launchSmartMockCBT & checkIsProMember removed (handled cleanly below)
 
 // ==========================================
-// 👑 PRO MEMBER EXCLUSIVE: MOCK MERGE & SMART GITHUB FETCHER
+// 🛠️ MANUAL TOPIC-WISE & SECTION-WISE CUSTOM TEST BUILDER (ALL GITHUB TESTS)
 // ==========================================
-window.proQuizDataMap = {};
-window.selectedMergeTests = []; // 🚀 Custom Basket for Users
+const CUSTOM_BUILDER_INDEX_KEY = 'pyq_github_bank_index_v2';
+const GITHUB_TESTS_BASE_URL = 'https://raw.githubusercontent.com/amit-cbt-admin/Dsssb-Tests/main/tests';
+// true = free students bhi PRO tests ke questions custom test mein le sakte hain; false = sirf unke unlocked tests
+const INCLUDE_PRO_TESTS_FOR_ALL = false;
+
+window.selectedMergeTests = [];
+window.customBankIndex = {};
+window.customBuilderState = {
+    selectedSections: new Set(['ALL']),
+    selectedTopics: new Set(['ALL']),
+    difficulty: 'ALL',
+    topicSearch: '',
+    customTimeEdited: false,
+    sectionCounts: {},
+    sectionTopics: {},
+    allRefs: [],
+    isScanning: false
+};
 
 window.checkIsProMember = function() {
     if (typeof isPro !== 'undefined' && isPro === true) return true;
     if (localStorage.getItem('dsssb_is_pro_user') === 'true') return true;
-    return localStorage.getItem('dsssb_pro_member') === 'true'; 
+    return localStorage.getItem('dsssb_pro_member') === 'true';
 };
 
-window.extractAllQuestions = function(dataArray) {
-    let qs = [];
-    if (!dataArray) return qs;
-    let items = Array.isArray(dataArray) ? dataArray : Object.values(dataArray);
-    items.forEach(item => {
-        if (item.questions && Array.isArray(item.questions)) {
-            qs.push(...item.questions);
-        } else if (item.q_en || item.q_hi || item.section || item.topic) {
-            qs.push(item);
-        }
+function _cbEscapeHtml(str) {
+    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function _getAccessibleGitHubTests() {
+    if (typeof allTests === 'undefined' || !Array.isArray(allTests)) return [];
+    const userIsPro = window.checkIsProMember();
+    return allTests.filter(t => {
+        if (!t || !t.dbKey || t.dbKey === 'auto_qod') return false;
+        if (!INCLUDE_PRO_TESTS_FOR_ALL && t.type === 'pro' && !userIsPro) return false;
+        return true;
     });
-    return qs;
-};
+}
 
-// 🚀 SMART MERGE ENGINE: Modifies behavior based on custom selection
-window.syncGitHubTopicsBackground = async function(isMergeMode = false) {
-    if (!isMergeMode) {
-        let cached = localStorage.getItem('pyq_github_topics_cache_v2');
-        if (cached) {
-            try {
-                let parsed = JSON.parse(cached);
-                if (Date.now() - parsed.timestamp < 86400000) {
-                    window.proQuizDataMap = parsed.data;
-                    window.renderProQuizDropdowns();
-                    return;
-                }
-            } catch(e){}
-        }
+window.syncGitHubTopicsBackground = async function(forceRefresh = false) {
+    if (window.customBuilderState.isScanning) return;
+
+    // 1. Load cached lightweight index from IndexedDB first (instant UI)
+    if (Object.keys(window.customBankIndex).length === 0 && typeof getItemDB === 'function') {
+        try {
+            const cachedStr = await getItemDB(CUSTOM_BUILDER_INDEX_KEY);
+            if (cachedStr) {
+                window.customBankIndex = JSON.parse(cachedStr);
+                window.rebuildCustomBuilderPool();
+            }
+        } catch (e) {}
     }
 
-    if (typeof allTests === 'undefined' || !Array.isArray(allTests) || allTests.length === 0) return;
+    const validTests = (window.selectedMergeTests.length > 0)
+        ? window.selectedMergeTests
+        : _getAccessibleGitHubTests();
 
-    try {
-        let testsToScan = isMergeMode ? window.selectedMergeTests : allTests.slice(0, 20);
+    if (validTests.length === 0) return;
 
-        if(isMergeMode) {
-            let subSelect = document.getElementById('proQuizSubject');
-            if(subSelect) subSelect.innerHTML = '<option value="ALL">Extracting EXACT Topics...</option>';
-        }
+    const toFetch = forceRefresh
+        ? validTests
+        : validTests.filter(t => !window.customBankIndex[t.dbKey]);
 
-        let fetchPromises = testsToScan.map(t => 
-            fetch(`https://raw.githubusercontent.com/amit-cbt-admin/Dsssb-Tests/main/tests/${t.dbKey}.json`)
-            .then(res => res.ok ? res.json() : null).catch(() => null)
-        );
-
-        let fetchedData = await Promise.all(fetchPromises);
-        let dataMap = {};
-
-        fetchedData.forEach(testQs => {
-            if (testQs && Array.isArray(testQs)) {
-                testQs.forEach(q => {
-                    let sec = (q.section || "General").trim();
-                    let top = (q.topic || "").trim();
-                    
-                    if (!dataMap[sec]) dataMap[sec] = [];
-                    if (top !== "" && !dataMap[sec].includes(top)) {
-                        dataMap[sec].push(top);
-                    }
-                });
-            }
-        });
-
-        if (Object.keys(dataMap).length > 0) {
-            window.proQuizDataMap = dataMap;
-            if(!isMergeMode) {
-                localStorage.setItem('pyq_github_topics_cache_v2', JSON.stringify({ timestamp: Date.now(), data: dataMap }));
-            }
-            window.renderProQuizDropdowns();
-        } else if (isMergeMode) {
-            window.proQuizDataMap = {"General": []}; // Fallback if selected tests have no tags
-            window.renderProQuizDropdowns();
-        }
-    } catch(e) { console.warn("Background topic sync failed:", e); }
-};
-
-window.renderProQuizDropdowns = function() {
-        let subContainer = document.getElementById('proQuizSubject');
-        if(!subContainer) return;
-        
-        let html = '<label style="color:#fff; font-size:13px; display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" value="ALL" class="sub-chk" onchange="window.handleProSubChange(this)" checked style="accent-color:#ffd700; width:16px; height:16px;"> <b>All Subjects</b></label>';
-        Object.keys(window.proQuizDataMap).sort().forEach(sec => {
-            html += `<label style="color:#fff; font-size:13px; display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" value="${sec}" class="sub-chk" onchange="window.handleProSubChange(this)" style="accent-color:#ffd700; width:16px; height:16px;"> ${sec}</label>`;
-        });
-        subContainer.innerHTML = html;
-        window.updateProQuizTopicsUI();
-    };
-
-    window.handleProSubChange = function(el) {
-        let checkboxes = document.querySelectorAll('.sub-chk');
-        if(el.value === "ALL" && el.checked) {
-            checkboxes.forEach(cb => { if(cb.value !== "ALL") cb.checked = false; });
-        } else if (el.checked) {
-            let allCb = document.querySelector('.sub-chk[value="ALL"]');
-            if(allCb) allCb.checked = false;
-        }
-        
-        // Agar galti se saare uncheck ho gaye, toh "ALL" ko wapas check kar do
-        if(Array.from(checkboxes).every(cb => !cb.checked)) {
-            let allCb = document.querySelector('.sub-chk[value="ALL"]');
-            if(allCb) allCb.checked = true;
-        }
-        window.updateProQuizTopicsUI();
-    };
-
-    window.updateProQuizTopicsUI = function() {
-        let subCheckboxes = Array.from(document.querySelectorAll('.sub-chk:checked')).map(cb => cb.value);
-        let topContainer = document.getElementById('proQuizTopic');
-        if(!topContainer) return;
-        
-        let html = '<label style="color:#fff; font-size:13px; display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" value="ALL" class="top-chk" onchange="window.handleProTopChange(this)" checked style="accent-color:#ffd700; width:16px; height:16px;"> <b>All Topics</b></label>';
-        
-        let allTopics = new Set();
-        if (subCheckboxes.includes("ALL") || subCheckboxes.length === 0) {
-            Object.values(window.proQuizDataMap).forEach(arr => arr.forEach(t => allTopics.add(t)));
-        } else {
-            subCheckboxes.forEach(sec => {
-                let arr = window.proQuizDataMap[sec] || [];
-                arr.forEach(t => allTopics.add(t));
-            });
-        }
-        
-        Array.from(allTopics).sort().forEach(top => {
-            html += `<label style="color:#fff; font-size:13px; display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" value="${top}" class="top-chk" onchange="window.handleProTopChange(this)" style="accent-color:#ffd700; width:16px; height:16px;"> ${top}</label>`;
-        });
-        
-        topContainer.innerHTML = html;
-    };
-
-    window.handleProTopChange = function(el) {
-        let checkboxes = document.querySelectorAll('.top-chk');
-        if(el.value === "ALL" && el.checked) {
-            checkboxes.forEach(cb => { if(cb.value !== "ALL") cb.checked = false; });
-        } else if (el.checked) {
-            let allCb = document.querySelector('.top-chk[value="ALL"]');
-            if(allCb) allCb.checked = false;
-        }
-        
-        // Agar galti se saare uncheck ho gaye, toh "ALL" ko wapas check kar do
-        if(Array.from(checkboxes).every(cb => !cb.checked)) {
-            let allCb = document.querySelector('.top-chk[value="ALL"]');
-            if(allCb) allCb.checked = true;
-        }
-    };
-window.generateProTopicQuiz = async function() {
-    if (!checkIsProMember()) {
-        alert("👑 PREMIUM FEATURE LOCKED!\\n\\nUpgrade to PRO to unlock Unlimited Custom Quizzes.");
+    if (toFetch.length === 0) {
+        window.rebuildCustomBuilderPool();
         return;
     }
 
-   let selectedSubjects = Array.from(document.querySelectorAll('.sub-chk:checked')).map(cb => cb.value);
-        let selectedTopics = Array.from(document.querySelectorAll('.top-chk:checked')).map(cb => cb.value);
-        const questionLimit = parseInt(document.getElementById('proQuizCount').value);
+    window.customBuilderState.isScanning = true;
+    const statusBar = document.getElementById('cbSyncStatus');
+    const progFill = document.getElementById('cbSyncProgressFill');
+    const progWrap = document.getElementById('cbSyncProgressWrap');
+    if (progWrap) progWrap.style.display = 'block';
 
-        if(selectedSubjects.length === 0) selectedSubjects = ["ALL"];
-        if(selectedTopics.length === 0) selectedTopics = ["ALL"];
+    const BATCH_SIZE = 8;
+    let completed = 0;
 
-        if (typeof allTests === 'undefined' || !Array.isArray(allTests) || allTests.length === 0) {
-            alert("Tests load ho rahe hain... Kripya thoda wait karein!");
-            return;
+    try {
+        for (let i = 0; i < toFetch.length; i += BATCH_SIZE) {
+            const batch = toFetch.slice(i, i + BATCH_SIZE);
+            const results = await Promise.all(batch.map(async (t) => {
+                try {
+                    const res = await fetch(`${GITHUB_TESTS_BASE_URL}/${t.dbKey}.json`);
+                    if (!res.ok) return { dbKey: t.dbKey, empty: true };
+                    const qs = await res.json();
+                    if (!Array.isArray(qs) || qs.length === 0) return { dbKey: t.dbKey, empty: true };
+                    // Store tiny tuple [section, topic, difficulty] per question index
+                    const items = qs.map(q => [
+                        (q && q.section ? String(q.section).trim() : 'General') || 'General',
+                        (q && q.topic ? String(q.topic).trim() : 'General / Untagged') || 'General / Untagged',
+                        (q && q.difficulty ? String(q.difficulty).trim().toLowerCase() : 'medium') || 'medium'
+                    ]);
+                    return { dbKey: t.dbKey, items };
+                } catch (e) {
+                    return null; // Network hiccup: don't cache as empty so it retries later
+                }
+            }));
+
+            results.forEach(r => {
+                if (!r) return;
+                if (r.empty) {
+                    window.customBankIndex[r.dbKey] = { ts: Date.now(), empty: true, items: [] };
+                } else {
+                    window.customBankIndex[r.dbKey] = { ts: Date.now(), items: r.items };
+                }
+            });
+
+            completed += batch.length;
+            const pct = Math.min(100, Math.round((completed / toFetch.length) * 100));
+            if (statusBar) statusBar.innerHTML = `<i class="fas fa-sync fa-spin"></i> Syncing GitHub Tests: ${completed}/${toFetch.length} (${pct}%)`;
+            if (progFill) progFill.style.width = pct + '%';
+
+            // Save progress every 2 batches and refresh UI live
+            if (typeof setItemDB === 'function' && (i % (BATCH_SIZE * 2) === 0 || completed >= toFetch.length)) {
+                await setItemDB(CUSTOM_BUILDER_INDEX_KEY, JSON.stringify(window.customBankIndex));
+            }
+            window.rebuildCustomBuilderPool();
+        }
+    } finally {
+        window.customBuilderState.isScanning = false;
+        if (progWrap) setTimeout(() => { progWrap.style.display = 'none'; }, 600);
+        window.rebuildCustomBuilderPool();
+    }
+};
+
+window.rebuildCustomBuilderPool = function() {
+    const activeTests = (window.selectedMergeTests.length > 0)
+        ? window.selectedMergeTests
+        : _getAccessibleGitHubTests();
+
+    const sectionCounts = {};
+    const sectionTopics = {};
+    const allRefs = [];
+    let indexedTestCount = 0;
+
+    activeTests.forEach(t => {
+        const entry = window.customBankIndex[t.dbKey];
+        if (!entry || !Array.isArray(entry.items) || entry.items.length === 0) return;
+        indexedTestCount++;
+        entry.items.forEach((tuple, qIdx) => {
+            const sec = tuple[0] || 'General';
+            const top = tuple[1] || 'General / Untagged';
+            const diff = tuple[2] || 'medium';
+            allRefs.push({ testId: t.dbKey, qIndex: qIdx, sec, top, diff });
+            sectionCounts[sec] = (sectionCounts[sec] || 0) + 1;
+            if (!sectionTopics[sec]) sectionTopics[sec] = {};
+            sectionTopics[sec][top] = (sectionTopics[sec][top] || 0) + 1;
+        });
+    });
+
+    window.customBuilderState.sectionCounts = sectionCounts;
+    window.customBuilderState.sectionTopics = sectionTopics;
+    window.customBuilderState.allRefs = allRefs;
+
+    const statusBar = document.getElementById('cbSyncStatus');
+    if (statusBar && !window.customBuilderState.isScanning) {
+        const scopeText = window.selectedMergeTests.length > 0 ? `Basket (${indexedTestCount} Tests)` : `${indexedTestCount} GitHub Tests`;
+        statusBar.innerHTML = `<i class="fas fa-check-circle" style="color:var(--success);"></i> ${scopeText} • <b>${allRefs.length.toLocaleString('en-IN')}</b> Questions Ready`;
+    }
+
+    window.renderProQuizDropdowns();
+};
+
+window.renderProQuizDropdowns = function() {
+    const subContainer = document.getElementById('proQuizSubject');
+    if (!subContainer) return;
+
+    const state = window.customBuilderState;
+    const sections = Object.keys(state.sectionCounts).sort();
+
+    // Remove stale selected sections
+    Array.from(state.selectedSections).forEach(s => {
+        if (s !== 'ALL' && !state.sectionCounts[s]) state.selectedSections.delete(s);
+    });
+    if (state.selectedSections.size === 0) state.selectedSections.add('ALL');
+
+    let html = `
+        <label class="cb-chk-row">
+            <input type="checkbox" value="ALL" onchange="window.handleProSubChange('ALL', this.checked)" ${state.selectedSections.has('ALL') ? 'checked' : ''}>
+            <span style="flex:1; font-weight:800;">All Sections</span>
+            <span class="cb-count-pill">${state.allRefs.length}</span>
+        </label>`;
+
+    sections.forEach(sec => {
+        const enc = encodeURIComponent(sec);
+        const checked = state.selectedSections.has(sec) ? 'checked' : '';
+        html += `
+        <label class="cb-chk-row">
+            <input type="checkbox" onchange="window.handleProSubChange(decodeURIComponent('${enc}'), this.checked)" ${checked}>
+            <span style="flex:1;">${_cbEscapeHtml(sec)}</span>
+            <span class="cb-count-pill">${state.sectionCounts[sec]}</span>
+        </label>`;
+    });
+
+    subContainer.innerHTML = html;
+    window.updateProQuizTopicsUI();
+};
+
+window.handleProSubChange = function(secVal, isChecked) {
+    const set = window.customBuilderState.selectedSections;
+    if (secVal === 'ALL') {
+        set.clear();
+        set.add('ALL');
+    } else {
+        set.delete('ALL');
+        if (isChecked) set.add(secVal);
+        else set.delete(secVal);
+        if (set.size === 0) set.add('ALL');
+    }
+    window.renderProQuizDropdowns();
+};
+
+window.updateProQuizTopicsUI = function() {
+    const topContainer = document.getElementById('proQuizTopic');
+    if (!topContainer) return;
+
+    const state = window.customBuilderState;
+    const topicCounts = {};
+    const useAllSecs = state.selectedSections.has('ALL');
+
+    Object.keys(state.sectionTopics).forEach(sec => {
+        if (!useAllSecs && !state.selectedSections.has(sec)) return;
+        const tMap = state.sectionTopics[sec] || {};
+        Object.keys(tMap).forEach(top => {
+            topicCounts[top] = (topicCounts[top] || 0) + tMap[top];
+        });
+    });
+
+    // Clean stale selected topics
+    Array.from(state.selectedTopics).forEach(t => {
+        if (t !== 'ALL' && !topicCounts[t]) state.selectedTopics.delete(t);
+    });
+    if (state.selectedTopics.size === 0) state.selectedTopics.add('ALL');
+
+    const query = (state.topicSearch || '').toLowerCase().trim();
+    const sortedTopics = Object.keys(topicCounts)
+        .filter(t => !query || t.toLowerCase().includes(query))
+        .sort((a, b) => topicCounts[b] - topicCounts[a]);
+
+    const totalInActiveSecs = Object.values(topicCounts).reduce((a, b) => a + b, 0);
+
+    let html = `
+        <label class="cb-chk-row">
+            <input type="checkbox" onchange="window.handleProTopChange('ALL', this.checked)" ${state.selectedTopics.has('ALL') ? 'checked' : ''}>
+            <span style="flex:1; font-weight:800;">All Topics</span>
+            <span class="cb-count-pill">${totalInActiveSecs}</span>
+        </label>`;
+
+    if (sortedTopics.length === 0) {
+        html += `<div style="font-size:12px; color:var(--text-muted); text-align:center; padding:12px;">No matching topics found.</div>`;
+    } else {
+        sortedTopics.forEach(top => {
+            const enc = encodeURIComponent(top);
+            const checked = state.selectedTopics.has(top) ? 'checked' : '';
+            html += `
+            <label class="cb-chk-row">
+                <input type="checkbox" onchange="window.handleProTopChange(decodeURIComponent('${enc}'), this.checked)" ${checked}>
+                <span style="flex:1;">${_cbEscapeHtml(top)}</span>
+                <span class="cb-count-pill">${topicCounts[top]}</span>
+            </label>`;
+        });
+    }
+
+    topContainer.innerHTML = html;
+    window.updateCustomBuilderLiveCount();
+};
+
+window.handleProTopChange = function(topVal, isChecked) {
+    const set = window.customBuilderState.selectedTopics;
+    if (topVal === 'ALL') {
+        set.clear();
+        set.add('ALL');
+    } else {
+        set.delete('ALL');
+        if (isChecked) set.add(topVal);
+        else set.delete(topVal);
+        if (set.size === 0) set.add('ALL');
+    }
+    window.updateProQuizTopicsUI();
+};
+
+let _cbTopicSearchTimer;
+window.filterCustomTopics = function(val) {
+    clearTimeout(_cbTopicSearchTimer);
+    _cbTopicSearchTimer = setTimeout(() => {
+        window.customBuilderState.topicSearch = val || '';
+        window.updateProQuizTopicsUI();
+    }, 150);
+};
+
+window.setCustomDifficulty = function(diff, btnEl) {
+    window.customBuilderState.difficulty = diff;
+    document.querySelectorAll('.cb-diff-btn').forEach(b => b.classList.remove('active'));
+    if (btnEl) btnEl.classList.add('active');
+    window.updateCustomBuilderLiveCount();
+};
+
+window.getMatchingCustomRefs = function() {
+    const state = window.customBuilderState;
+    const useAllSecs = state.selectedSections.has('ALL');
+    const useAllTops = state.selectedTopics.has('ALL');
+    const diffFilter = state.difficulty;
+
+    return state.allRefs.filter(ref => {
+        if (!useAllSecs && !state.selectedSections.has(ref.sec)) return false;
+        if (!useAllTops && !state.selectedTopics.has(ref.top)) return false;
+        if (diffFilter !== 'ALL' && !ref.diff.includes(diffFilter)) return false;
+        return true;
+    });
+};
+
+window.updateCustomBuilderLiveCount = function() {
+    const matched = window.getMatchingCustomRefs();
+    const avail = matched.length;
+
+    const availBadge = document.getElementById('cbAvailableCount');
+    const rangeInput = document.getElementById('proQuizCount');
+    const countLabel = document.getElementById('proQCountLabel');
+    const timeInput = document.getElementById('cbCustomTime');
+    const genBtn = document.getElementById('proGenerateBtn');
+
+    if (availBadge) {
+        availBadge.innerText = `${avail} Qs Available`;
+        availBadge.style.color = avail > 0 ? 'var(--success)' : 'var(--danger)';
+    }
+
+    if (rangeInput) {
+        const maxAllowed = Math.max(5, Math.min(100, avail || 5));
+        rangeInput.max = maxAllowed;
+        if (avail > 0 && parseInt(rangeInput.value) > avail) {
+            rangeInput.value = avail;
+        }
+        const finalQs = avail > 0 ? Math.min(parseInt(rangeInput.value) || 20, avail) : 0;
+        if (countLabel) countLabel.innerText = finalQs;
+
+        if (timeInput && !window.customBuilderState.customTimeEdited && finalQs > 0) {
+            timeInput.value = finalQs;
         }
 
-        const btn = document.getElementById('proGenerateBtn');
-        const origText = btn.innerHTML;
-        btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Merging Mocks...`;
-        btn.disabled = true;
+        if (genBtn && !genBtn.disabled) {
+            const mins = timeInput ? (parseInt(timeInput.value) || finalQs || 20) : finalQs;
+            genBtn.innerHTML = avail > 0
+                ? `<i class="fas fa-bolt"></i> Start Custom Test (${finalQs} Qs • ${mins} Min)`
+                : `<i class="fas fa-exclamation-circle"></i> No Matching Questions`;
+        }
+    }
+};
 
-        try {
-            let relevantTests = [];
+window.setQuickQuestionCount = function(n) {
+    const rangeInput = document.getElementById('proQuizCount');
+    if (!rangeInput) return;
+    const maxVal = parseInt(rangeInput.max) || 100;
+    rangeInput.value = Math.min(n, maxVal);
+    window.customBuilderState.customTimeEdited = false;
+    window.updateCustomBuilderLiveCount();
+};
 
-            // 🚀 MERGE LOGIC: Force scan ONLY selected basket tests
-            if (window.selectedMergeTests && window.selectedMergeTests.length > 0) {
-                relevantTests = window.selectedMergeTests;
-            } else {
-                relevantTests = allTests;
-                if (!selectedSubjects.includes("ALL")) {
-                    relevantTests = allTests.filter(t => {
-                        let searchStr = ((t.title||"") + " " + (t.category||"") + " " + (t.tags||"")).toLowerCase();
-                        return selectedSubjects.some(s => searchStr.includes(s.toLowerCase())) || searchStr.includes('full');
-                    });
-                }
-                relevantTests = relevantTests.slice(0, 15);
-            }
-        let fetchPromises = relevantTests.map(t => 
-            fetch(`https://raw.githubusercontent.com/amit-cbt-admin/Dsssb-Tests/main/tests/${t.dbKey}.json`)
-            .then(res => res.ok ? res.json() : null).catch(() => null)
-        );
+window.generateProTopicQuiz = async function() {
+    const matchedRefs = window.getMatchingCustomRefs();
+    if (matchedRefs.length === 0) {
+        showToast("No matching questions found. Change your filters!", "warning");
+        return;
+    }
 
-        let fetchedDataArray = await Promise.all(fetchPromises);
-        let matchedQuestions = [];
+    const questionLimit = Math.min(parseInt(document.getElementById('proQuizCount').value) || 20, matchedRefs.length);
+    const customMins = Math.max(1, parseInt(document.getElementById('cbCustomTime').value) || questionLimit);
+    const markingVal = (document.getElementById('cbMarkingScheme') ? document.getElementById('cbMarkingScheme').value : '1|0.25').split('|');
+    const pm = parseFloat(markingVal[0]);
+    const nm = parseFloat(markingVal[1]);
+    const sectionMode = document.getElementById('cbSectionMode') ? document.getElementById('cbSectionMode').value : 'sections';
 
-        fetchedDataArray.forEach((testQs, index) => {
-            let testMeta = relevantTests[index];
-            if (testQs && Array.isArray(testQs)) {
-                testQs.forEach((q, qIdx) => {
-                    let qSubject = (q.section || "General").trim();
-                    let qTopic = (q.topic || "").trim();
+    const btn = document.getElementById('proGenerateBtn');
+    const origText = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Fetching ${questionLimit} Questions from GitHub...`;
 
-                    let subjectMatch = selectedSubjects.includes("ALL") || selectedSubjects.some(s => qSubject.toLowerCase() === s.toLowerCase());
-                    let topicMatch = selectedTopics.includes("ALL") || selectedTopics.some(t => qTopic.toLowerCase() === t.toLowerCase());
+    try {
+        // Fisher-Yates shuffle & pick exact refs needed
+        const shuffled = matchedRefs.slice();
+        for (let i = shuffled.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+        }
+        const chosenRefs = shuffled.slice(0, questionLimit);
 
-                   if (subjectMatch && topicMatch) {
-                        let cleanQ = Object.assign({}, q);
-                        cleanQ.originalTestId = testMeta.dbKey;
-                        cleanQ.originalIndex = qIdx;
-                        
-                        // 🚀 FIX: Original subject ko analytics ke liye hidden rakha
-                        cleanQ.originalSection = qSubject; 
-                        
-                        // 🚀 FIX: Sabhi questions ko ek single Mega-Section mein daal diya
-                        // Isse "Submit Section" ki boundary hat jayegi aur test direct chalega
-                        cleanQ.section = "Custom Mock"; 
-                        
-                        cleanQ.topic = qTopic;
-                        matchedQuestions.push(cleanQ);
-                    }
-                });
-            }
+        // Group by testId so we ONLY download the required GitHub JSON files
+        const groupedByTest = {};
+        chosenRefs.forEach(r => {
+            if (!groupedByTest[r.testId]) groupedByTest[r.testId] = [];
+            groupedByTest[r.testId].push(r);
         });
 
-        if (matchedQuestions.length === 0) {
-            alert(`No questions found for the selected Subjects & Topics.`);
-            btn.innerHTML = origText;
+        const uniqueTestIds = Object.keys(groupedByTest);
+        const fetchedMap = {};
+        const FETCH_BATCH = 10;
+
+        for (let i = 0; i < uniqueTestIds.length; i += FETCH_BATCH) {
+            const sliceIds = uniqueTestIds.slice(i, i + FETCH_BATCH);
+            await Promise.all(sliceIds.map(async (tId) => {
+                try {
+                    const res = await fetch(`${GITHUB_TESTS_BASE_URL}/${tId}.json`);
+                    if (res.ok) fetchedMap[tId] = await res.json();
+                } catch (e) {}
+            }));
+        }
+
+        let finalQuestions = [];
+        chosenRefs.forEach(ref => {
+            const qs = fetchedMap[ref.testId];
+            if (!Array.isArray(qs) || !qs[ref.qIndex]) return;
+            const q = Object.assign({}, qs[ref.qIndex]);
+            const realSec = (q.section || ref.sec || 'General').trim();
+            q.originalTestId = ref.testId;
+            q.originalIndex = ref.qIndex;
+            q.originalSection = realSec;
+            q.section = (sectionMode === 'sections') ? realSec : 'Custom Test';
+            q.topic = q.topic || ref.top;
+            finalQuestions.push(q);
+        });
+
+        if (finalQuestions.length === 0) {
+            showToast("Network error: Questions load nahi ho paye!", "error");
             btn.disabled = false;
+            btn.innerHTML = origText;
             return;
         }
 
-        matchedQuestions.sort(() => Math.random() - 0.5);
-        let finalQuestions = matchedQuestions.slice(0, questionLimit);
-        
-        let titleLabel = "Mix Mock";
-        if (!selectedTopics.includes("ALL")) {
-            titleLabel = selectedTopics[0] + (selectedTopics.length > 1 ? (" & " + (selectedTopics.length - 1) + " More") : "");
-        } else if (!selectedSubjects.includes("ALL")) {
-            titleLabel = selectedSubjects[0] + (selectedSubjects.length > 1 ? (" & " + (selectedSubjects.length - 1) + " More") : "");
+        // CRITICAL for cbt.html palette: keep same-section questions contiguous in Section-wise mode
+        if (sectionMode === 'sections') {
+            finalQuestions.sort((a, b) => String(a.section).localeCompare(String(b.section)));
         }
 
-       const customMockPayload = {
-            testId: "pro_custom_mock_" + Date.now(),
-            title: `👑 CUSTOM MERGE: ${titleLabel}`,
-            duration: finalQuestions.length * 1, 
-            totalMarks: finalQuestions.length,
-            positiveMarks: 1,
-            negativeMarks: 0.25,
+        const secList = Array.from(window.customBuilderState.selectedSections);
+        const topList = Array.from(window.customBuilderState.selectedTopics);
+        let titleLabel = 'Mix Test';
+        if (!topList.includes('ALL') && topList.length > 0) {
+            titleLabel = topList[0] + (topList.length > 1 ? ` +${topList.length - 1}` : '');
+        } else if (!secList.includes('ALL') && secList.length > 0) {
+            titleLabel = secList[0] + (secList.length > 1 ? ` +${secList.length - 1}` : '');
+        }
+
+        const customTestId = 'custom_mock_' + Date.now();
+        const customTitle = `🛠️ Custom: ${titleLabel}`;
+        const customMockPayload = {
+            testId: customTestId,
+            title: customTitle,
+            duration: customMins,
+            totalMarks: parseFloat((finalQuestions.length * pm).toFixed(2)),
+            positiveMarks: pm,
+            negativeMarks: nm,
             questionCount: finalQuestions.length,
             questions: finalQuestions,
-            languages: ["English", "Hindi"], // 🚀 FIX: Enabled Language Dropdown in CBT
-            runtimeQuestionReferences: finalQuestions.map(q => q._key || q.id || Math.random().toString(36)) 
+            languages: ['English', 'Hindi'],
+            runtimeQuestionReferences: finalQuestions.map(q => `${q.originalTestId}_${q.originalIndex}`)
         };
+
         if (typeof setItemDB === 'function') {
-            await setItemDB(customMockPayload.testId, JSON.stringify(customMockPayload));
+            await setItemDB(customTestId, JSON.stringify(customMockPayload));
         }
         localStorage.setItem('pyq_active_smart_mock', JSON.stringify(customMockPayload));
-        window.location.href = `cbt.html?testId=${customMockPayload.testId}&mode=smart_mock`;
 
+        if (typeof triggerHaptic === 'function') triggerHaptic();
+        window.location.href = `cbt.html?testId=${encodeURIComponent(customTestId)}&title=${encodeURIComponent(customTitle)}&time=${customMins}&pm=${pm}&nm=${nm}&lock=false&mode=smart_mock`;
     } catch (e) {
-        console.error("Merge Error:", e);
-        alert("Network error! Data merge nahi ho paya.");
-    } finally {
-        btn.innerHTML = origText;
+        showToast("Error building custom test. Please try again.", "error");
         btn.disabled = false;
+        btn.innerHTML = origText;
     }
 };
 
 // ==========================================
-// 🚀 MODAL UI CONTROLLERS FOR MOCK BASKET
+// 🛒 OPTIONAL SPECIFIC MOCKS BASKET MODAL
 // ==========================================
 window.openMergeModal = function() {
-    let modal = document.getElementById('mergeModal');
-    if(!modal) return;
+    const modal = document.getElementById('mergeModal');
+    if (!modal) return;
     document.getElementById('mergeSearch').value = '';
     window.renderMergeList('');
     modal.style.display = 'flex';
 };
 
 window.closeMergeModal = function() {
-    document.getElementById('mergeModal').style.display = 'none';
+    const modal = document.getElementById('mergeModal');
+    if (modal) modal.style.display = 'none';
 };
 
 window.renderMergeList = function(query) {
-    let list = document.getElementById('mergeList');
-    let q = query.toLowerCase();
+    const list = document.getElementById('mergeList');
+    if (!list) return;
+    const q = (query || '').toLowerCase();
+    const selectedSet = new Set(window.selectedMergeTests.map(t => t.dbKey));
+    const accessible = _getAccessibleGitHubTests();
+    const filtered = accessible.filter(t => (t.title || '').toLowerCase().includes(q) || (t.tags || '').toLowerCase().includes(q) || (t.category || '').toLowerCase().includes(q));
 
-    // Fast lookup ke liye Set banaya taaki bar-bar loop na chale
-    let selectedSet = new Set(window.selectedMergeTests.map(t => t.dbKey));
-
-    let filtered = allTests.filter(t => (t.title||"").toLowerCase().includes(q) || (t.tags||"").toLowerCase().includes(q));
-
-    let finalHTML = ""; // HTML ko ek string me jama kar rahe hain
-
+    let finalHTML = '';
     filtered.forEach(t => {
-        let isChecked = selectedSet.has(t.dbKey) ? 'checked' : '';
+        const isChecked = selectedSet.has(t.dbKey) ? 'checked' : '';
+        const safeKey = String(t.dbKey).replace(/'/g, "\\'");
         finalHTML += `
-        <label style="display:flex; align-items:center; gap:12px; padding:14px; background:rgba(255,255,255,0.05); border-radius:10px; border:1px solid rgba(255,255,255,0.1); cursor:pointer; transition: 0.2s;">
-            <input type="checkbox" value="${t.dbKey}" onchange="window.toggleMergeTest('${t.dbKey}', this.checked)" style="width:20px; height:20px; accent-color:#ffd700;" ${isChecked}>
-            <div style="display:flex; flex-direction:column; overflow: hidden; width: 100%;">
-                <span style="color:#fff; font-weight:700; font-size:14px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;">${t.title}</span>
-                <span style="color:#aaa; font-size:12px; margin-top:3px;">${t.category || 'Mock Test'} | ${t.questionsCount || 0} Qs</span>
+        <label style="display:flex; align-items:center; gap:12px; padding:12px; background:var(--bg-body); border-radius:10px; border:1px solid var(--border); cursor:pointer;">
+            <input type="checkbox" value="${_cbEscapeHtml(t.dbKey)}" onchange="window.toggleMergeTest('${safeKey}', this.checked)" style="width:18px; height:18px; accent-color:var(--primary);" ${isChecked}>
+            <div style="display:flex; flex-direction:column; overflow:hidden; flex:1;">
+                <span style="color:var(--text-main); font-weight:700; font-size:13px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden;">${_cbEscapeHtml(t.title)}</span>
+                <span style="color:var(--text-muted); font-size:11px; margin-top:2px;">${_cbEscapeHtml(t.category || 'Mock Test')} • ${t.qs || t.questionsCount || '--'} Qs</span>
             </div>
-        </label>
-        `;
+        </label>`;
     });
-    
-    // DOM ko ek hi baar update karega (Hang problem fixed)
-    list.innerHTML = finalHTML; 
+
+    list.innerHTML = finalHTML || '<div style="text-align:center; padding:20px; color:var(--text-muted); font-size:13px;">No tests found.</div>';
     document.getElementById('mergeCount').innerText = `${window.selectedMergeTests.length} Selected`;
 };
 
-// Debounce lagaya taaki type karte waqt hang na ho
-window.filterMergeList = debounce(function() {
-    let q = document.getElementById('mergeSearch').value;
-    window.renderMergeList(q);
-}, 300);
+let _mergeSearchTimer;
+window.filterMergeList = function() {
+    clearTimeout(_mergeSearchTimer);
+    _mergeSearchTimer = setTimeout(() => {
+        const inp = document.getElementById('mergeSearch');
+        window.renderMergeList(inp ? inp.value : '');
+    }, 200);
+};
 
 window.toggleMergeTest = function(dbKey, isChecked) {
-    if(isChecked) {
-        let t = allTests.find(x => x.dbKey === dbKey);
-        if(t) window.selectedMergeTests.push(t);
+    if (isChecked) {
+        const t = _getAccessibleGitHubTests().find(x => x.dbKey === dbKey);
+        if (t && !window.selectedMergeTests.some(x => x.dbKey === dbKey)) window.selectedMergeTests.push(t);
     } else {
         window.selectedMergeTests = window.selectedMergeTests.filter(x => x.dbKey !== dbKey);
     }
-    document.getElementById('mergeCount').innerText = `${window.selectedMergeTests.length} Selected`;
+    const cnt = document.getElementById('mergeCount');
+    if (cnt) cnt.innerText = `${window.selectedMergeTests.length} Selected`;
+};
+
+window.clearMergeSelection = function() {
+    window.selectedMergeTests = [];
+    const statusEl = document.getElementById('mergeStatus');
+    if (statusEl) statusEl.style.display = 'none';
+    window.rebuildCustomBuilderPool();
 };
 
 window.applyMergeSelection = function() {
-    if(window.selectedMergeTests.length === 0) {
-        document.getElementById('mergeStatus').style.display = 'none';
-        window.closeMergeModal();
-        window.syncGitHubTopicsBackground(false); 
+    window.closeMergeModal();
+    const statusEl = document.getElementById('mergeStatus');
+    if (window.selectedMergeTests.length === 0) {
+        if (statusEl) statusEl.style.display = 'none';
+        window.rebuildCustomBuilderPool();
         return;
     }
-
-    window.closeMergeModal();
-    let statusEl = document.getElementById('mergeStatus');
-    statusEl.style.display = 'block';
-    statusEl.innerHTML = `<i class="fas fa-spinner fa-spin"></i> Scanning ${window.selectedMergeTests.length} selected mocks...`;
-
-    // Extract exact topics from basket
-    window.syncGitHubTopicsBackground(true).then(() => {
-        statusEl.innerHTML = `<i class="fas fa-check-circle"></i> Basket Ready! Showing topics from ${window.selectedMergeTests.length} selected tests only.`;
-    });
+    if (statusEl) {
+        statusEl.style.display = 'flex';
+        statusEl.innerHTML = `<span><i class="fas fa-filter"></i> Filtered to ${window.selectedMergeTests.length} selected mock(s)</span>
+            <button onclick="window.clearMergeSelection()" style="background:none; border:none; color:var(--danger); font-weight:800; font-size:11px; cursor:pointer;">Clear ✕</button>`;
+    }
+    window.syncGitHubTopicsBackground(false);
 };
 
 function injectProQuizBuilderUI() {
-    if(document.getElementById('proQuizPanel')) return; 
-    
-    const proUI = `
-    <div id="proQuizPanel" style="background: linear-gradient(145deg, #1e1e2d, #2a2a3c); padding: 20px; border-radius: 15px; margin-top: 20px; margin-bottom: 25px; border: 1px solid #ffd700; position: relative; overflow: hidden; box-shadow: 0 8px 30px rgba(0,0,0,0.5);">
-        <div style="position: absolute; top: 10px; right: -25px; background: #ffd700; color: #000; padding: 5px 30px; font-weight: bold; transform: rotate(45deg); font-size: 11px; letter-spacing: 1px;">PRO</div>
-        
-        <h3 style="margin-bottom: 12px; color: #ffd700; font-size: 18px;"><i class="fas fa-crown"></i> Master Question Bank</h3>
-        <p style="color: #aaa; font-size: 13px; margin-bottom: 15px;">Smart Engine – Create Topic-wise & Section-wise Mock Tests ⭐.</p>
-        
-        <button onclick="window.openMergeModal()" style="margin-bottom: 12px; background: rgba(255,215,0,0.1); border: 1px dashed #ffd700; color: #ffd700; padding: 12px 15px; border-radius: 10px; font-size: 14px; font-weight: bold; cursor: pointer; width: 100%; text-align: left; transition: 0.2s;"><i class="fas fa-object-group"></i> Add Specific Mocks to Basket 🛒</button>
-        <div id="mergeStatus" style="font-size: 13px; color: #10b981; margin-bottom: 15px; font-weight: bold; display: none;"></div>
+    if (document.getElementById('proQuizPanel')) return;
 
-       <div style="display: flex; gap: 15px; margin-bottom: 15px; flex-direction: column;">
+    const builderCSS = `
+    <style>
+        .cb-box { background: var(--bg-body); border: 1px solid var(--border); border-radius: 12px; padding: 10px; max-height: 165px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+        .cb-chk-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--bg-card); border: 1px solid var(--border); font-size: 12px; font-weight: 600; color: var(--text-main); cursor: pointer; transition: 0.15s; }
+        .cb-chk-row:hover { border-color: var(--primary); }
+        .cb-chk-row input { width: 16px; height: 16px; accent-color: var(--primary); flex-shrink: 0; }
+        .cb-count-pill { font-size: 10px; font-weight: 800; padding: 2px 7px; border-radius: 10px; background: var(--primary-light); color: var(--primary-dark); }
+        .cb-diff-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 12px; }
+        .cb-diff-btn { padding: 7px 4px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-body); color: var(--text-muted); font-size: 11px; font-weight: 800; cursor: pointer; transition: 0.2s; }
+        .cb-diff-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+        .cb-quick-pills { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+        .cb-q-pill { padding: 4px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-body); color: var(--text-main); font-size: 11px; font-weight: 800; cursor: pointer; }
+        .cb-q-pill:hover { border-color: var(--primary); color: var(--primary); }
+        .cb-settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+        .cb-select, .cb-num-input { width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-body); color: var(--text-main); font-size: 12px; font-weight: 700; outline: none; margin: 0 !important; }
+    </style>`;
+
+    const proUI = builderCSS + `
+    <div id="proQuizPanel" style="background: var(--bg-card); padding: 4px 0; border-radius: 14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
             <div>
-                <div style="font-size:12px; color:#aaa; margin-bottom:6px; font-weight:bold;"><i class="fas fa-book"></i> Select Subjects (Multiple)</div>
-                <div id="proQuizSubject" style="max-height: 140px; overflow-y: auto; background: rgba(0,0,0,0.3); border: 1px solid #444; border-radius: 8px; padding: 10px; display:flex; flex-direction:column; gap:8px; box-shadow: inset 0 2px 4px rgba(0,0,0,0.2);">
-                    <label style="color:#fff; font-size:13px; display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" class="sub-chk" value="ALL" checked style="accent-color:#ffd700; width:16px; height:16px;"> Loading Subjects...</label>
+                <div style="font-size:15px; font-weight:800; color:var(--text-main);">🛠️ Build Your Custom Mock Test</div>
+                <div id="cbSyncStatus" style="font-size:11px; font-weight:700; color:var(--text-muted); margin-top:2px;"><i class="fas fa-spinner fa-spin"></i> Connecting to GitHub Question Bank...</div>
+            </div>
+            <div style="display:flex; gap:6px;">
+                <button onclick="window.openMergeModal()" title="Pick Specific Tests" style="background:var(--bg-body); color:var(--text-main); border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:11px; font-weight:800; cursor:pointer;"><i class="fas fa-filter"></i> Specific Tests</button>
+                <button onclick="window.syncGitHubTopicsBackground(true)" title="Re-sync All GitHub Tests" style="background:var(--primary-light); color:var(--primary-dark); border:none; border-radius:8px; padding:6px 10px; font-size:11px; font-weight:800; cursor:pointer;"><i class="fas fa-sync-alt"></i> Sync</button>
+            </div>
+        </div>
+
+        <div id="cbSyncProgressWrap" style="display:none; width:100%; height:5px; background:var(--border); border-radius:4px; overflow:hidden; margin-bottom:10px;">
+            <div id="cbSyncProgressFill" style="width:0%; height:100%; background:var(--primary); transition:width 0.3s;"></div>
+        </div>
+
+        <div id="mergeStatus" style="display:none; justify-content:space-between; align-items:center; font-size:12px; color:var(--primary-dark); background:var(--primary-light); padding:8px 12px; border-radius:10px; margin-bottom:12px; font-weight:700;"></div>
+
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:12px; margin-bottom:12px;">
+            <div>
+                <div style="font-size:11px; font-weight:800; color:var(--text-muted); text-transform:uppercase; margin-bottom:6px;"><i class="fas fa-layer-group"></i> 1. Choose Sections</div>
+                <div id="proQuizSubject" class="cb-box">
+                    <div style="font-size:12px; color:var(--text-muted); padding:10px; text-align:center;">Loading Sections...</div>
                 </div>
             </div>
             <div>
-                <div style="font-size:12px; color:#aaa; margin-bottom:6px; font-weight:bold;"><i class="fas fa-list"></i> Select Topics (Multiple)</div>
-                <div id="proQuizTopic" style="max-height: 140px; overflow-y: auto; background: rgba(0,0,0,0.3); border: 1px solid #444; border-radius: 8px; padding: 10px; display:flex; flex-direction:column; gap:8px; box-shadow: inset 0 2px 4px rgba(0,0,0,0.2);">
-                    <label style="color:#fff; font-size:13px; display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" class="top-chk" value="ALL" checked style="accent-color:#ffd700; width:16px; height:16px;"> Loading Topics...</label>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                    <span style="font-size:11px; font-weight:800; color:var(--text-muted); text-transform:uppercase;"><i class="fas fa-tags"></i> 2. Choose Topics</span>
+                </div>
+                <input type="text" placeholder="🔍 Search topic (e.g. Percentage, Polity)..." onkeyup="window.filterCustomTopics(this.value)" style="width:100%; padding:7px 10px; margin:0 0 6px 0; border-radius:8px; border:1px solid var(--border); background:var(--bg-body); color:var(--text-main); font-size:12px; font-weight:600;">
+                <div id="proQuizTopic" class="cb-box" style="max-height:130px;">
+                    <div style="font-size:12px; color:var(--text-muted); padding:10px; text-align:center;">Loading Topics...</div>
                 </div>
             </div>
         </div>
 
-        <div style="margin-bottom: 18px;">
-            <label style="color: #ddd; font-size: 13px;">Total Questions: <span id="proQCountLabel" style="color: #ffd700; font-weight: bold; font-size: 15px;">25</span></label>
-            <input type="range" id="proQuizCount" min="5" max="100" value="25" oninput="document.getElementById('proQCountLabel').innerText = this.value" style="width: 100%; accent-color: #ffd700; margin-top: 8px;">
+        <div style="font-size:11px; font-weight:800; color:var(--text-muted); text-transform:uppercase; margin-bottom:6px;"><i class="fas fa-signal"></i> 3. Difficulty Level</div>
+        <div class="cb-diff-row">
+            <button class="cb-diff-btn active" onclick="window.setCustomDifficulty('ALL', this)">All</button>
+            <button class="cb-diff-btn" onclick="window.setCustomDifficulty('easy', this)">🟢 Easy</button>
+            <button class="cb-diff-btn" onclick="window.setCustomDifficulty('medium', this)">🟡 Medium</button>
+            <button class="cb-diff-btn" onclick="window.setCustomDifficulty('hard', this)">🔴 Hard</button>
         </div>
 
-        <button id="proGenerateBtn" onclick="generateProTopicQuiz()" style="width: 100%; background: linear-gradient(135deg, #ffd700, #f59e0b); color: #000; padding: 14px; border-radius: 10px; font-weight: 900; border: none; cursor: pointer; font-size: 15px; transition: 0.3s; box-shadow: 0 4px 15px rgba(255, 215, 0, 0.2);">
-            <i class="fas fa-bolt"></i> Generate PRO Quiz
+        <div style="background:var(--bg-body); border:1px solid var(--border); border-radius:12px; padding:12px; margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <span style="font-size:12px; font-weight:800; color:var(--text-main);">Questions: <span id="proQCountLabel" style="color:var(--primary); font-size:15px;">20</span></span>
+                <span id="cbAvailableCount" style="font-size:11px; font-weight:800; color:var(--success);">Scanning...</span>
+            </div>
+            <input type="range" id="proQuizCount" min="5" max="100" value="20" oninput="window.customBuilderState.customTimeEdited=false; window.updateCustomBuilderLiveCount()" style="width:100%; accent-color:var(--primary); cursor:pointer;">
+            <div class="cb-quick-pills">
+                <button class="cb-q-pill" onclick="window.setQuickQuestionCount(10)">10 Qs</button>
+                <button class="cb-q-pill" onclick="window.setQuickQuestionCount(20)">20 Qs</button>
+                <button class="cb-q-pill" onclick="window.setQuickQuestionCount(25)">25 Qs</button>
+                <button class="cb-q-pill" onclick="window.setQuickQuestionCount(50)">50 Qs</button>
+                <button class="cb-q-pill" onclick="window.setQuickQuestionCount(100)">100 Qs</button>
+            </div>
+        </div>
+
+        <div class="cb-settings-grid">
+            <div>
+                <div style="font-size:10px; font-weight:800; color:var(--text-muted); text-transform:uppercase; margin-bottom:4px;">⏱ Time (Mins)</div>
+                <input type="number" id="cbCustomTime" class="cb-num-input" min="1" max="240" value="20" oninput="window.customBuilderState.customTimeEdited=true; window.updateCustomBuilderLiveCount()">
+            </div>
+            <div>
+                <div style="font-size:10px; font-weight:800; color:var(--text-muted); text-transform:uppercase; margin-bottom:4px;">⚖️ Marking</div>
+                <select id="cbMarkingScheme" class="cb-select">
+                    <option value="1|0.25">+1 / -0.25 (DSSSB)</option>
+                    <option value="2|0.5">+2 / -0.50 (SSC)</option>
+                    <option value="1|0">+1 / No Negative</option>
+                </select>
+            </div>
+            <div style="grid-column: 1 / -1;">
+                <div style="font-size:10px; font-weight:800; color:var(--text-muted); text-transform:uppercase; margin-bottom:4px;">📂 Section Layout</div>
+                <select id="cbSectionMode" class="cb-select">
+                    <option value="sections">Keep Separate Section Tabs (Free Switch)</option>
+                    <option value="mix">Single Combined Mixed Test</option>
+                </select>
+            </div>
+        </div>
+
+        <button id="proGenerateBtn" onclick="window.generateProTopicQuiz()" class="start-btn" style="background:linear-gradient(135deg, #4f46e5, #7c3aed); border-bottom:3px solid #3730a3; padding:13px; font-size:14px;">
+            <i class="fas fa-bolt"></i> Start Custom Test
         </button>
     </div>`;
-    
+
     const modalUI = `
-    <div id="mergeModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.8); z-index:99999; align-items:center; justify-content:center; padding:15px; backdrop-filter:blur(5px);">
-        <div style="background:#1e1e2d; width:100%; max-width:480px; border-radius:16px; border:1px solid #ffd700; display:flex; flex-direction:column; max-height:85vh; box-shadow: 0 10px 40px rgba(0,0,0,0.5);">
-            <div style="padding:20px; border-bottom:1px solid #444; display:flex; justify-content:space-between; align-items:center; border-radius:16px 16px 0 0;">
-                <h3 style="margin:0; color:#ffd700; font-size: 18px;"><i class="fas fa-tasks"></i> Select Mocks to Merge</h3>
-                <button onclick="window.closeMergeModal()" style="background:none; border:none; color:white; font-size:28px; cursor:pointer;">&times;</button>
+    <div id="mergeModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.75); z-index:99999; align-items:center; justify-content:center; padding:15px; backdrop-filter:blur(6px);">
+        <div style="background:var(--bg-card); width:100%; max-width:460px; border-radius:18px; border:1px solid var(--border); display:flex; flex-direction:column; max-height:85vh; box-shadow:0 15px 40px rgba(0,0,0,0.4);">
+            <div style="padding:16px 20px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
+                <h3 style="margin:0; color:var(--text-main); font-size:16px; font-weight:800;"><i class="fas fa-tasks" style="color:var(--primary);"></i> Select Specific Tests</h3>
+                <button onclick="window.closeMergeModal()" style="background:none; border:none; color:var(--text-muted); font-size:26px; cursor:pointer; line-height:1;">&times;</button>
             </div>
-            <div style="padding:15px;">
-                <input type="text" id="mergeSearch" onkeyup="window.filterMergeList()" placeholder="Search by name (e.g. DSSSB 2024)" style="width:100%; padding:14px; border-radius:10px; border:1px solid #444; background:rgba(0,0,0,0.3); color:white; font-size: 15px; outline:none;">
+            <div style="padding:12px 15px;">
+                <input type="text" id="mergeSearch" onkeyup="window.filterMergeList()" placeholder="Search test name or category..." style="width:100%; padding:10px 14px; margin:0; border-radius:10px; border:1px solid var(--border); background:var(--bg-body); color:var(--text-main); font-size:13px; outline:none;">
             </div>
-            <div id="mergeList" style="flex:1; overflow-y:auto; padding:0 15px 15px 15px; display:flex; flex-direction:column; gap:10px;">
-                </div>
-            <div style="padding:15px 20px; border-top:1px solid #444; border-radius:0 0 16px 16px; display:flex; justify-content:space-between; align-items:center;">
-                <span id="mergeCount" style="color:white; font-weight:bold; font-size:14px; background: rgba(255,255,255,0.1); padding: 6px 12px; border-radius: 8px;">0 Selected</span>
-                <button onclick="window.applyMergeSelection()" style="background:linear-gradient(135deg, #ffd700, #f59e0b); color:black; border:none; padding:12px 24px; border-radius:10px; font-weight:bold; cursor:pointer; font-size: 15px;">Add to Basket 🛒</button>
+            <div id="mergeList" style="flex:1; overflow-y:auto; padding:0 15px 15px; display:flex; flex-direction:column; gap:8px;"></div>
+            <div style="padding:14px 16px; border-top:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; gap:10px;">
+                <span id="mergeCount" style="color:var(--text-main); font-weight:800; font-size:13px; background:var(--bg-body); padding:6px 12px; border-radius:8px; border:1px solid var(--border);">0 Selected</span>
+                <button onclick="window.applyMergeSelection()" class="start-btn" style="width:auto; padding:10px 20px; font-size:13px;">Apply Filter ✓</button>
             </div>
         </div>
-    </div>
-    `;
+    </div>`;
 
-   let proMountSlot = document.getElementById('proQuizMountSlot');
+    const proMountSlot = document.getElementById('proQuizMountSlot');
     if (proMountSlot) {
         proMountSlot.innerHTML = proUI;
     } else {
-        let homeTab = document.getElementById('tab-home');
+        const homeTab = document.getElementById('tab-home');
         if (homeTab) homeTab.insertAdjacentHTML('beforeend', proUI);
     }
-    // Modal ko seedha body ke end mein lagana taaki kisi element ke peeche na chhupe
-    document.body.insertAdjacentHTML('beforeend', modalUI);
+    if (!document.getElementById('mergeModal')) {
+        document.body.insertAdjacentHTML('beforeend', modalUI);
+    }
 
-    setTimeout(() => {
-        if(document.getElementById('proQuizSubject')) {
+    // Wait until allTests loads from Firebase/cache, then sync GitHub index automatically
+    let waitAttempts = 0;
+    const waitForTests = setInterval(() => {
+        waitAttempts++;
+        if (typeof allTests !== 'undefined' && Array.isArray(allTests) && allTests.length > 0) {
+            clearInterval(waitForTests);
             window.syncGitHubTopicsBackground(false);
+        } else if (waitAttempts >= 20) {
+            clearInterval(waitForTests);
         }
-    }, 2500); 
+    }, 1000);
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    setTimeout(injectProQuizBuilderUI, 1200);
+    setTimeout(injectProQuizBuilderUI, 800);
 });
 
 async function refreshSmartMockHub() {
@@ -3348,9 +3627,9 @@ async function refreshSmartMockHub() {
                 <i class="fab fa-telegram-plane" style="color: #0088cc;"></i>
                 <span>Channel</span>
             </div>
-            <div class="action-item" onclick="shareApp()">
-                <i class="fas fa-share-alt" style="color: var(--text-muted);"></i>
-                <span>Share</span>
+            <div class="action-item" onclick="openCustomTestBuilder()" style="border-bottom-color: var(--primary) !important;">
+                <i class="fas fa-sliders-h" style="color: var(--primary);"></i>
+                <span style="color: var(--primary);">Custom Test</span>
             </div>
         </div>
 
@@ -3457,8 +3736,19 @@ async function refreshSmartMockHub() {
         </div>
     </div>
 
-  <div id="tab-tests" class="tab-content" style="display:none;">
+<div id="tab-tests" class="tab-content" style="display:none;">
         <div class="list-container" style="padding-top:15px;">
+
+            <div class="premium-shimmer" onclick="openCustomTestBuilder()" style="background:linear-gradient(135deg, #4f46e5, #7c3aed); color:#fff; padding:14px 16px; border-radius:16px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:12px; cursor:pointer; box-shadow:0 8px 20px rgba(79,70,229,0.22);">
+                <div style="display:flex; align-items:center; gap:12px; min-width:0;">
+                    <div style="width:40px; height:40px; border-radius:12px; background:rgba(255,255,255,0.18); display:grid; place-items:center; font-size:18px; flex-shrink:0;">🛠️</div>
+                    <div style="min-width:0;">
+                        <div style="font-size:14px; font-weight:800; line-height:1.2;">Create Custom Mock Test</div>
+                        <div style="font-size:11px; opacity:0.9; font-weight:600; margin-top:2px;">Apne pasand ke Sections, Topics & Time choose karein</div>
+                    </div>
+                </div>
+                <span style="background:#fff; color:#4f46e5; font-size:11px; font-weight:800; padding:7px 12px; border-radius:10px; white-space:nowrap; flex-shrink:0;">Build ➔</span>
+            </div>
             
             <div style="background:var(--bg-card); padding:15px; border-radius:16px; border:1px solid var(--border); margin-bottom:15px; box-shadow:0 4px 6px rgba(0,0,0,0.02);">
                 <div style="font-weight:800; color:var(--primary); margin-bottom:12px; font-size:15px;"><i class="fas fa-sliders-h"></i> Find Your Mock Test</div>
@@ -3703,19 +3993,19 @@ async function refreshSmartMockHub() {
         <p style="font-size:13px; color:var(--text-muted); margin-bottom:15px; font-weight:600;">Unlock All Premium Mock Tests, Video Classes & PDF Notes!</p>
         
         <div style="background:var(--primary-light); color:var(--primary-dark); padding:12px; border-radius:12px; margin-bottom:15px; font-size: 14px; font-weight: 700;">
-            Special Offer: <span id="proPriceDynamic">₹99</span> <span id="proPriceOriginal" style="font-size:12px; text-decoration:line-through; color:grey; margin-left: 5px;">₹499</span>
+            Special Offer: <span id="proPriceDynamic">₹99</span> <span id="proPriceOriginal" style="font-size:12px; text-decoration:line-through; color:var(--text-muted); margin-left: 5px;">₹499</span>
         </div>
         
-        <p style="font-size:12px; color:var(--text-main); margin-bottom:10px; font-weight:600;">To upgrade, please contact whatsapp 8587961053 Admin.</p>
+        <p style="font-size:12px; color:var(--text-main); margin-bottom:10px; font-weight:700;">Instant PRO activation ke liye seedha WhatsApp par message karein.</p>
         
-        <div style="background:#f1f5f9; padding:10px; border-radius:8px; margin-bottom:15px; font-size:12px;">
+        <div style="background:var(--bg-body); color:var(--text-main); border:1px solid var(--border); padding:10px; border-radius:10px; margin-bottom:15px; font-size:12px;">
             Your App ID: <b id="displayUserId" style="color:var(--primary); font-size: 14px;">--</b><br>
-            <span style="font-size:10px; color:grey;">Send this ID to Admin on Telegram to activate PRO</span>
+            <span style="font-size:10px; color:var(--text-muted);">Click karne par aapki ID auto-fill hokar WhatsApp open hoga</span>
         </div>
         
-        <button onclick="window.open('https://t.me/Dsssbsmartnotes', '_blank')" class="start-btn" style="background:#0088cc; box-shadow: 0 4px 15px rgba(0, 136, 204, 0.4);"><i class="fab fa-telegram-plane"></i> Message Admin on Telegram</button>
+        <button onclick="buyProOnWhatsApp()" class="start-btn" style="background:linear-gradient(135deg, #25D366, #128C7E); border-bottom:3px solid #075E54; box-shadow: 0 4px 15px rgba(37, 211, 102, 0.35);"><i class="fab fa-whatsapp" style="font-size:16px;"></i> Buy PRO on WhatsApp</button>
         
-        <button onclick="document.getElementById('paymentModal').style.display='none'" class="start-btn" style="background:var(--bg-body); color:var(--text-main); margin-top:15px; box-shadow:none;">Cancel</button>
+        <button onclick="document.getElementById('paymentModal').style.display='none'" class="start-btn" style="background:var(--bg-body); color:var(--text-main); border:1px solid var(--border); border-bottom:3px solid var(--border); margin-top:12px; box-shadow:none;">Cancel</button>
     </div>
 </div>
 
@@ -3936,12 +4226,18 @@ async function refreshSmartMockHub() {
 
 let cachedInboxMessages = [];
 
-async function syncInboxEngine() {
+async function syncInboxEngine(forceSync = false) {
     if (!navigator.onLine || !window.db || currentUserId === "guest") return loadInboxFromCache();
 
     let safeMyId = String(currentUserId).trim().replace(/[^a-zA-Z0-9_]/g, '_');
     let cacheKey = 'dsssb_inbox_' + safeMyId;
     let metaKey = 'dsssb_inbox_meta_' + safeMyId;
+    let lastCheckKey = 'dsssb_inbox_lastcheck_' + safeMyId;
+    let lastChecked = parseInt(getSafeData(lastCheckKey) || 0);
+    if (!forceSync && (Date.now() - lastChecked < 6 * 60 * 60 * 1000)) {
+        return loadInboxFromCache();
+    }
+    setSafeData(lastCheckKey, Date.now());
 
     try {
         let localDataStr = await getItemDB(cacheKey);
@@ -4031,10 +4327,11 @@ function openInbox() {
     document.querySelectorAll('.tab-content').forEach(t => t.style.display = 'none');
     document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
     
-    document.getElementById('tab-inbox').style.display = 'block';
+  document.getElementById('tab-inbox').style.display = 'block';
     window.scrollTo({ top: 0, behavior: 'smooth' });
     
     renderInbox();
+    syncInboxEngine(true);  
 }
 
 function renderInbox() {
@@ -4857,12 +5154,23 @@ async function checkLocalMembershipWarnings(safeUserId) {
         };
 })();
 
-
 // 🔥 GITHUB RAW URLS FOR ZERO COST OPTIMIZATION 🔥
+const GITHUB_TESTS_URL = "https://raw.githubusercontent.com/amit-cbt-admin/Dsssb-Tests/refs/heads/main/tests/tests_list.json";
+const GITHUB_QOD_URL = "https://raw.githubusercontent.com/amit-cbt-admin/Dsssb-Tests/refs/heads/main/tests/auto_qod.json";
+const GITHUB_LEADERBOARD_URL = "https://raw.githubusercontent.com/amit-cbt-admin/Dsssb-Tests/refs/heads/main/tests/leaderboard.json";
 const GITHUB_FOLDERS_URL = "https://raw.githubusercontent.com/amit-cbt-admin/Dsssb-Tests/refs/heads/main/tests/folders.json";
 const GITHUB_VIDEOS_URL = "https://raw.githubusercontent.com/amit-cbt-admin/Dsssb-Tests/refs/heads/main/tests/videos.json";
 const GITHUB_NOTES_URL = "https://raw.githubusercontent.com/amit-cbt-admin/Dsssb-Tests/refs/heads/main/tests/notes.json";
 
+function makePublicUidHash(uid) {
+    const str = "pyq_lb_v1_" + String(uid || "guest").trim().toLowerCase();
+    let hash = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+        hash ^= str.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return "u_" + (hash >>> 0).toString(36);
+}
 function initFirebase() {
     try {
         const firebaseConfig = { 
@@ -4887,37 +5195,20 @@ function initFirebase() {
 }
 
 function initAnalyticsTracker() {
-    if(!window.db) return;
+    // 🔥 ZERO-COST MODE: Persistent presence disabled; sirf din mein 1 baar lightweight active ping
+    if(!window.db || !navigator.onLine) return;
     let trackUid = localStorage.getItem('dsssb_user_id');
+    if(!trackUid || trackUid === 'guest') return;
+    const todayStr = new Date().toDateString();
+    if(localStorage.getItem('dsssb_last_ping_day') === todayStr) return;
+
     let trackUname = localStorage.getItem('dsssb_user_name') || 'Student';
-    if(!trackUid) {
-        trackUid = 'user_' + Math.floor(Math.random() * 1000000);
-        localStorage.setItem('dsssb_user_id', trackUid);
-    }
-
-    let loc = window.location.pathname.split('/').pop() || 'index.html';
-    if(loc.includes('cbt.html')) loc = 'Giving Mock Test 📝';
-    else if(loc.includes('index.html') || loc === '') loc = 'On Dashboard 🏠';
-    else loc = 'Exploring Portal 🔍';
-
     window.db.ref('dsssb_analytics/users/' + trackUid).update({
         name: trackUname,
         last_active: firebase.database.ServerValue.TIMESTAMP
-    });
-
-    const connRef = window.db.ref('.info/connected');
-    const presRef = window.db.ref('dsssb_analytics/presence/' + trackUid);
-
-    connRef.on('value', (snap) => {
-        if (snap.val() === true) {
-            presRef.onDisconnect().remove(); 
-            presRef.set({ 
-                name: trackUname, 
-                activity: loc, 
-                time: firebase.database.ServerValue.TIMESTAMP 
-            });
-        }
-    });
+    }).then(() => {
+        localStorage.setItem('dsssb_last_ping_day', todayStr);
+    }).catch(() => {});
 }
 
 // ANTI CHEAT OVERRIDE
@@ -5405,17 +5696,8 @@ async function fetchWithCache(refPath, cacheKey, expiryMinutes = 60) {
         };
     }
     
-    if (navigator.onLine && cachedStr && cacheTime && (now - cacheTime < expiryMinutes * 60 * 1000)) {
-        setTimeout(() => {
-            if(!window.db) return;
-            window.db.ref(refPath).once('value').then(async s => {
-                if(s.exists()) {
-                    await setItemDB(cacheKey, JSON.stringify(s.val()));
-                    await setItemDB(cacheKey + '_time', Date.now());
-                }
-            }).catch(e => console.log("Background sync error"));
-        }, 3000); 
-        
+    if (cachedStr && cacheTime && (now - cacheTime < expiryMinutes * 60 * 1000)) {
+        // 🔥 ZERO-COST FIX: Cache fresh hai toh ZERO Firebase reads!
         return { 
             exists: () => true, 
             val: () => JSON.parse(cachedStr),
@@ -5449,25 +5731,30 @@ async function fetchWithCache(refPath, cacheKey, expiryMinutes = 60) {
     }
 }
 
-// 🔥 Helper for fetching generic JSONs from GitHub with Cache 🔥
-async function fetchGitHubJSON(url, cacheKey) {
+// 🔥 Helper for fetching generic JSONs from GitHub with Cache (Zero Firebase Cost) 🔥
+async function fetchGitHubJSON(url, cacheKey, expiryMinutes = 60) {
     try {
         let cachedStr = await getItemDB(cacheKey);
         let cacheTime = await getItemDB(cacheKey + '_time');
         let now = Date.now();
         
-        if (cachedStr && cacheTime && (now - cacheTime < 60 * 60 * 1000)) {
+        if (cachedStr && cacheTime && (now - cacheTime < expiryMinutes * 60 * 1000)) {
             if (navigator.onLine && url) {
-                fetch(url).then(res => res.json()).then(data => {
-                    setItemDB(cacheKey, JSON.stringify(data));
-                    setItemDB(cacheKey + '_time', Date.now());
-                }).catch(e => console.log("BG sync failed for", cacheKey));
+                fetch(url)
+                    .then(res => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
+                    .then(data => {
+                        if (data) {
+                            setItemDB(cacheKey, JSON.stringify(data));
+                            setItemDB(cacheKey + '_time', Date.now());
+                        }
+                    }).catch(() => {});
             }
             return JSON.parse(cachedStr);
         }
         
         if (navigator.onLine && url) {
             const response = await fetch(url);
+            if (!response.ok) throw new Error('HTTP ' + response.status);
             const data = await response.json();
             await setItemDB(cacheKey, JSON.stringify(data));
             await setItemDB(cacheKey + '_time', Date.now());
@@ -5475,10 +5762,10 @@ async function fetchGitHubJSON(url, cacheKey) {
         } else if (cachedStr) {
             return JSON.parse(cachedStr);
         }
-        return {};
+        return null;
     } catch(e) {
         let cachedStr = await getItemDB(cacheKey);
-        return cachedStr ? JSON.parse(cachedStr) : {};
+        return cachedStr ? JSON.parse(cachedStr) : null;
     }
 }
 
@@ -5609,19 +5896,35 @@ async function initDashboard() {
     startRealisticOnlineCounter(); 
     checkBackupReminder();
 
-    if(navigator.onLine && window.db) {
-        window.db.ref('dsssb_config/pricing').on('value', snap => {
-            if(snap.exists() && snap.val()) {
-                const pricingData = snap.val();
-                if(pricingData.offer && document.getElementById('proPriceDynamic')) {
-                    document.getElementById('proPriceDynamic').innerText = "₹" + pricingData.offer;
-                }
-                if(pricingData.original && document.getElementById('proPriceOriginal')) {
-                    document.getElementById('proPriceOriginal').innerText = "₹" + pricingData.original;
-                }
+   // 🔥 ZERO-COST: Saare config (pricing, maintenance, alert, qod) sirf 1 baar 6 ghante mein fetch honge
+    fetchWithCache('dsssb_config', 'cache_app_config_v1', 360).then(snap => {
+        if(!snap.exists() || !snap.val()) return;
+        const cfg = snap.val();
+        if(cfg.pricing) {
+            if(cfg.pricing.offer && document.getElementById('proPriceDynamic')) {
+                document.getElementById('proPriceDynamic').innerText = "₹" + cfg.pricing.offer;
             }
-        });
-    }
+            if(cfg.pricing.original && document.getElementById('proPriceOriginal')) {
+                document.getElementById('proPriceOriginal').innerText = "₹" + cfg.pricing.original;
+            }
+        }
+        if(cfg.maintenance === true) {
+            document.getElementById('maintenanceScreen').style.display = 'flex';
+            document.getElementById('app').style.display = 'none';
+            if(document.getElementById('loader')) document.getElementById('loader').style.display = 'none';
+        } else {
+            document.getElementById('maintenanceScreen').style.display = 'none';
+        }
+        if(cfg.alert && cfg.alert.time && cfg.alert.msg) {
+            const seenTime = parseInt(getSafeData('last_seen_alert_time') || 0);
+            if(cfg.alert.time > seenTime && cfg.alert.time > lastAlertTime) {
+                document.getElementById('alertMsgText').innerHTML = cfg.alert.msg;
+                document.getElementById('alertModal').style.display = 'flex';
+                lastAlertTime = cfg.alert.time;
+                setSafeData('last_seen_alert_time', cfg.alert.time);
+            }
+        }
+    }).catch(() => {});
 
     try {
         let mistakesStr = await getItemDB('dsssb_mistakes');
@@ -5641,71 +5944,62 @@ async function initDashboard() {
         }
     } catch(e) { console.log("Mistake check skipped"); }
 
-    if(navigator.onLine && window.db) {
-        window.db.ref('dsssb_config/maintenance').on('value', snap => {
-            if(snap.val() === true) {
-                document.getElementById('maintenanceScreen').style.display = 'flex';
-                document.getElementById('app').style.display = 'none';
-                if(document.getElementById('loader')) document.getElementById('loader').style.display = 'none';
-            } else {
-                document.getElementById('maintenanceScreen').style.display = 'none';
-            }
-        });
-
-        window.db.ref('dsssb_config/alert').on('value', snap => {
-            if(snap.exists()) {
-                const data = snap.val(); 
-                if(data.time && data.time > lastAlertTime && data.msg) {
-                    document.getElementById('alertMsgText').innerHTML = data.msg;
-                    document.getElementById('alertModal').style.display = 'flex';
-                    lastAlertTime = data.time;
-                }
-            }
-        });
-    }
+    // Maintenance & Alert handled via single cached dsssb_config read above
 
     loadAutoQOD();
 checkLocalUser();
 }
 
-function loadAutoQOD() {
-    fetchWithCache('dsssb_questions_db/auto_qod', 'cache_qod', 240).then(snap => {
-        if(snap.exists()) {
-            let qList = snap.val();
-            if(Array.isArray(qList) && qList.length > 0) {
-                const today = new Date();
-                const daysSinceEpoch = Math.floor((today.getTime() + (5.5 * 60 * 60 * 1000)) / (1000 * 60 * 60 * 24));
-                const idx = daysSinceEpoch % qList.length;
-                const d = qList[idx];
-                
-                let qText = d.q_hi || d.q_en || "Question loading...";
-                let opts = d.op_hi || d.op_en || ["-", "-", "-", "-"];
-                let ansIdx = parseInt(d.ans) - 1;
-                
-                document.getElementById('qodQuestion').innerHTML = qText;
+async function loadAutoQOD() {
+    const renderQODFromList = (rawList) => {
+        let qList = Array.isArray(rawList) ? rawList : (rawList && typeof rawList === 'object' ? Object.values(rawList) : []);
+        qList = qList.filter(q => q && (q.q_hi || q.q_en));
+        if (qList.length === 0) return false;
+
+        const today = new Date();
+        const daysSinceEpoch = Math.floor((today.getTime() + (5.5 * 60 * 60 * 1000)) / (1000 * 60 * 60 * 24));
+        const d = qList[daysSinceEpoch % qList.length];
+
+        let qText = cleanMathText(d.q_hi || d.q_en || "Question loading...");
+        let opts = d.op_hi || d.op_en || ["-", "-", "-", "-"];
+        let ansIdx = parseInt(d.ans) - 1;
+
+        const qEl = document.getElementById('qodQuestion');
+        const optEl = document.getElementById('qodOptions');
+        if (qEl) qEl.innerHTML = qText;
+        if (optEl) {
+            optEl.innerHTML = opts.map((o, i) =>
+                `<div class="qod-opt" onclick="checkQOD(this, ${i}, ${ansIdx}); triggerHaptic();">${cleanMathText(o)}</div>`
+            ).join('');
+        }
+        if (window.MathJax && qEl && optEl) {
+            MathJax.typesetPromise([qEl, optEl]).catch(() => {});
+        }
+        return true;
+    };
+
+    try {
+        // 1. Primary: GitHub auto_qod.json (ZERO Firebase Reads, 24h cache)
+        const ghQod = await fetchGitHubJSON(GITHUB_QOD_URL, 'cache_qod_github_v1', 1440);
+        if (renderQODFromList(ghQod)) return;
+
+        // 2. Fallback: Firebase (sirf tab chalega jab tak auto_qod.json GitHub par upload na ho)
+        const snap = await fetchWithCache('dsssb_questions_db/auto_qod', 'cache_qod', 1440);
+        if (snap && snap.exists() && renderQODFromList(snap.val())) return;
+
+        if (navigator.onLine && window.db) {
+            const manualSnap = await window.db.ref('dsssb_config/qod').once('value');
+            if (manualSnap.exists()) {
+                const d = manualSnap.val();
+                document.getElementById('qodQuestion').innerText = d.q;
                 let html = "";
-                opts.forEach((o, i) => {
-                    html += `<div class="qod-opt" onclick="checkQOD(this, ${i}, ${ansIdx}); triggerHaptic();">${o}</div>`;
-                });
+                d.opt.forEach((o, i) => html += `<div class="qod-opt" onclick="checkQOD(this, ${i}, ${d.ans}); triggerHaptic();">${o}</div>`);
                 document.getElementById('qodOptions').innerHTML = html;
-                return;
+            } else {
+                document.getElementById('qodQuestion').innerText = "Upload auto_qod.json to GitHub tests/ folder.";
             }
         }
-        
-        if(navigator.onLine && window.db) {
-            window.db.ref('dsssb_config/qod').on('value', manualSnap => {
-                if(manualSnap.exists()) {
-                    const d = manualSnap.val();
-                    document.getElementById('qodQuestion').innerText = d.q;
-                    let html = "";
-                    d.opt.forEach((o, i) => html += `<div class="qod-opt" onclick="checkQOD(this, ${i}, ${d.ans}); triggerHaptic();">${o}</div>`);
-                    document.getElementById('qodOptions').innerHTML = html;
-                } else {
-                    document.getElementById('qodQuestion').innerText = "Update QOD from Admin Panel or upload to 'auto_qod' Test ID.";
-                }
-            });
-        }
-    }).catch(err => console.error("QOD Error:", err));
+    } catch (err) {}
 }
 
 /* ===== AUTH MODULE START ===== */
@@ -5716,29 +6010,56 @@ const SESSION_DAYS = 30; // Never hardcoded directly into logic
 let tempAuthData = null; // Stores temporary 1-time DB read for login verification
 
 // --- REUSABLE FIREBASE WRAPPERS ---
+function ensureFirebaseReady() {
+    if (!window.db && typeof initFirebase === 'function') initFirebase();
+    if (!navigator.onLine) throw new Error("Offline");
+    if (!window.db) throw new Error("Database loading... 2 second baad dobara try karein.");
+}
 async function firebaseRead(path) {
-    if(!window.db || !navigator.onLine) throw new Error("Offline");
+    ensureFirebaseReady();
     return await window.db.ref(path).once('value');
 }
 async function firebaseWrite(path, data) {
-    if(!window.db || !navigator.onLine) throw new Error("Offline");
+    ensureFirebaseReady();
     return await window.db.ref(path).set(data);
 }
 async function firebaseUpdate(path, data) {
-    if(!window.db || !navigator.onLine) throw new Error("Offline");
+    ensureFirebaseReady();
     return await window.db.ref(path).update(data);
 }
 async function firebaseDelete(path) {
-    if(!window.db || !navigator.onLine) throw new Error("Offline");
+    ensureFirebaseReady();
     return await window.db.ref(path).remove();
+}
+
+function showAuthError(msg) {
+    const banner = document.getElementById('authErrorBanner');
+    if (banner) {
+        banner.innerText = "⚠️ " + msg;
+        banner.style.display = 'block';
+    }
+    showToast(msg, "error");
+}
+function clearAuthError() {
+    const banner = document.getElementById('authErrorBanner');
+    if (banner) {
+        banner.innerText = '';
+        banner.style.display = 'none';
+    }
 }
 
 // --- WEB CRYPTO API (PBKDF2 HASHING) ---
 async function generateCryptoSalt() {
+    if (!window.crypto || !window.crypto.getRandomValues) {
+        throw new Error("Secure browser required (HTTPS).");
+    }
     return crypto.getRandomValues(new Uint8Array(16));
 }
 
 async function hashPasswordSecure(password, saltUint8) {
+    if (!window.crypto || !window.crypto.subtle) {
+        throw new Error("Please open the app on an HTTPS link (not HTTP/local file).");
+    }
     const enc = new TextEncoder();
     const keyMaterial = await crypto.subtle.importKey(
         "raw", enc.encode(password), {name: "PBKDF2"}, false, ["deriveBits"]
@@ -5766,6 +6087,7 @@ function generateSessionToken() {
 
 // --- AUTH UI CONTROLLERS ---
 function resetAuth() {
+    clearAuthError();
     document.getElementById('authStep1').style.display = 'block';
     document.getElementById('authStepSetup').style.display = 'none';
     document.getElementById('authStepLogin').style.display = 'none';
@@ -5790,8 +6112,10 @@ function checkPasswordStrength() {
 
 // STEP 1: Verify identity using exactly ONE Firebase read
 async function processAuthStep1() {
-    const phone = document.getElementById('authPhone').value.trim();
-    if(phone.length < 8) return showToast("Please enter a valid mobile number", "error");
+    clearAuthError();
+    const phone = document.getElementById('authPhone').value.replace(/\D/g, '').trim();
+    if(phone.length < 8) return showAuthError("Please enter a valid 10-digit mobile number");
+    document.getElementById('authPhone').value = phone;
 
     const btn = document.getElementById('btnAuthNext');
     btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Checking...';
@@ -5811,8 +6135,8 @@ async function processAuthStep1() {
             if(legacyName) document.getElementById('authRegName').value = legacyName;
         }
     } catch(err) {
-        if(err.message === "Offline") showToast("Internet connection required for login", "error");
-        else showToast("Error: " + err.message, "error");
+        if(err.message === "Offline") showAuthError("Internet connection required for login");
+        else showAuthError(err.message);
         document.getElementById('authStep1').style.display = 'block';
     } finally {
         btn.innerHTML = 'NEXT ➔';
@@ -5822,24 +6146,25 @@ async function processAuthStep1() {
 
 // STEP 2A: Setup new account or perform automatic migration for legacy users
 async function processAuthSetup() {
-    const phone = document.getElementById('authPhone').value.trim();
+    clearAuthError();
+    const phone = document.getElementById('authPhone').value.replace(/\D/g, '').trim();
     const name = document.getElementById('authRegName').value.trim();
     const pass = document.getElementById('authRegPass').value;
     const passConf = document.getElementById('authRegPassConf').value;
 
-    if(name.length < 3) return showToast("Please enter your full name", "error");
-    if(pass.length < 8) return showToast("Password must be at least 8 characters", "error");
-    if(pass !== passConf) return showToast("Passwords do not match", "error");
+    if(phone.length < 8) return showAuthError("Mobile number invalid hai. Back jaakar dobara daalein.");
+    if(name.length < 3) return showAuthError("Please enter your full name (min 3 letters)");
+    if(pass.length < 8) return showAuthError("Password kam se kam 8 characters ka hona chahiye");
+    if(pass !== passConf) return showAuthError("Dono passwords match nahi ho rahe hain");
 
     const btn = document.getElementById('btnAuthSetup');
     btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Securing...';
     btn.disabled = true;
 
     try {
-        // Prevent duplicate creation via double check
         const snapCheck = await firebaseRead('dsssb_users_secure/' + phone);
         if (snapCheck.exists() && snapCheck.val().password_hash) {
-            throw new Error("Account already secured. Please go back and login.");
+            throw new Error("Account already exists. Back jaakar Login karein.");
         }
 
         const saltBuffer = await generateCryptoSalt();
@@ -5865,13 +6190,22 @@ async function processAuthSetup() {
             status: "active"
         };
 
-        // Write missing node strictly using merge-style UPDATE to preserve future schema additions
-        await firebaseUpdate('dsssb_users_secure/' + phone, secureNode);
-        
+        await firebaseWrite('dsssb_users_secure/' + phone, secureNode);
+
+        // Save basic profile in dsssb_users for Admin Panel (non-blocking)
+        window.db.ref('dsssb_users/' + phone).update({
+            name: name,
+            phone: phone,
+            createdAt: now,
+            lastLogin: now,
+            isPro: false
+        }).catch(() => {});
+
         saveLocalSession(phone, name, sessionToken, now, sessionExpiry);
+        clearAuthError();
         startApplication(); 
     } catch(err) {
-        showToast("Error: " + err.message, "error");
+        showAuthError(err.message === "Offline" ? "Internet connection required" : err.message);
     } finally {
         btn.innerHTML = 'CREATE ACCOUNT & SECURE LOGIN ➔';
         btn.disabled = false;
@@ -5880,16 +6214,17 @@ async function processAuthSetup() {
 
 // STEP 2B: Returning Secure User Login Validation
 async function processAuthLogin() {
-    const phone = document.getElementById('authPhone').value.trim();
+    clearAuthError();
+    const phone = document.getElementById('authPhone').value.replace(/\D/g, '').trim();
     const pass = document.getElementById('authLoginPass').value;
-    if(pass.length === 0) return showToast("Please enter your password", "warning");
+    if(pass.length === 0) return showAuthError("Please enter your password");
 
     const btn = document.getElementById('btnAuthLogin');
     btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Verifying...';
     btn.disabled = true;
 
     try {
-        if(!tempAuthData) throw new Error("Session state lost. Please try again.");
+        if(!tempAuthData) throw new Error("Session expired. Back jaakar number dobara daalein.");
         if(tempAuthData.status && tempAuthData.status !== "active") throw new Error("Account is " + tempAuthData.status);
 
         const storedSaltBuffer = hexToBuffer(tempAuthData.salt);
@@ -5901,7 +6236,6 @@ async function processAuthLogin() {
             const now = Date.now();
             const sessionExpiry = now + (SESSION_DAYS * 24 * 60 * 60 * 1000);
 
-            // Update only specific session fields, avoiding overwrite of non-auth fields
             await firebaseUpdate('dsssb_users_secure/' + phone, {
                 session_token: sessionToken,
                 session_created: now,
@@ -5910,23 +6244,25 @@ async function processAuthLogin() {
                 updated_at: now
             });
 
+            window.db.ref('dsssb_users/' + phone + '/lastLogin').set(now).catch(() => {});
+
             let dName = tempAuthData.display_name || getSafeData('dsssb_user_name') || "Student";
             saveLocalSession(phone, dName, sessionToken, now, sessionExpiry);
             
             document.getElementById('authLoginPass').value = '';
+            clearAuthError();
             startApplication(); 
         } else {
-            showToast("Incorrect Password", "error");
+            showAuthError("Incorrect Password! Dobara check karein.");
             document.getElementById('authLoginPass').value = '';
         }
     } catch(err) {
-        showToast(err.message, "error");
+        showAuthError(err.message === "Offline" ? "Internet connection required" : err.message);
     } finally {
         btn.innerHTML = 'LOGIN ➔';
         btn.disabled = false;
     }
 }
-
 function saveLocalSession(userId, userName, token, created, expiry) {
     setSafeData('dsssb_user_id', userId); 
     setSafeData('dsssb_user_name', userName); 
@@ -6126,10 +6462,32 @@ function contactAdminForReset() {
         finalUrl += `?text=${msg}`;
     }
     
-    window.open(finalUrl, '_blank');
+  window.open(finalUrl, '_blank');
 }
 
-/* ===== AUTH MODULE END ===== */
+function buyProOnWhatsApp() {
+    if (typeof triggerHaptic === 'function') triggerHaptic();
+    const uid = (typeof currentUserId !== 'undefined' && currentUserId && currentUserId !== 'guest')
+        ? currentUserId
+        : (getSafeData('dsssb_user_id') || 'Not Found');
+    const uname = (typeof currentUser !== 'undefined' && currentUser && currentUser !== 'Student')
+        ? currentUser
+        : (getSafeData('dsssb_user_name') || 'Student');
+    const priceEl = document.getElementById('proPriceDynamic');
+    const priceText = priceEl ? priceEl.innerText.trim() : '₹99';
+
+    const msg =
+        `Hello Admin,%0A%0AI want to purchase *PYQ Notes PRO Membership*.%0A%0A` +
+        `*Student Details*%0A` +
+        `👤 Name: ${encodeURIComponent(uname)}%0A` +
+        `🆔 App ID / Mobile: ${encodeURIComponent(uid)}%0A` +
+        `💰 Offer Price: ${encodeURIComponent(priceText)}%0A%0A` +
+        `Please share payment details / QR code to activate PRO.`;
+
+    window.open(`${ADMIN_CONTACT_URL}?text=${msg}`, '_blank');
+}
+
+/* ===== AUTH MODULE END ===== */  
 function toggleTheme() { 
     document.body.classList.toggle('dark-mode'); 
     setSafeData('theme', document.body.classList.contains('dark-mode') ? 'dark' : 'light'); 
@@ -7355,6 +7713,29 @@ window.switchAIStudioTab = function(tabKey, btnEl) {
     if (tabKey === 'mocks' && typeof refreshSmartMockHub === 'function') refreshSmartMockHub();
 };
 
+window.openCustomTestBuilder = function() {
+    if (typeof triggerHaptic === 'function') triggerHaptic();
+    const homeTab = document.getElementById('tab-home');
+    const needsTabSwitch = homeTab && homeTab.style.display === 'none';
+
+    if (needsTabSwitch) {
+        const homeNav = document.querySelectorAll('.nav-item')[0];
+        if (typeof switchTab === 'function') switchTab('home', homeNav);
+    }
+
+    const studioCard = document.getElementById('unifiedAIStudioCard');
+    const firstTabBtn = studioCard ? studioCard.querySelector('.ai-studio-tab') : null;
+    if (firstTabBtn) window.switchAIStudioTab('pro', firstTabBtn);
+
+    setTimeout(() => {
+        if (!studioCard) return;
+        studioCard.style.scrollMarginTop = '85px';
+        studioCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        studioCard.style.boxShadow = '0 0 0 3px var(--primary), 0 12px 30px rgba(79,70,229,0.22)';
+        setTimeout(() => { studioCard.style.boxShadow = ''; }, 1400);
+    }, needsTabSwitch ? 140 : 40);
+};
+
 function initModernBentoLayout() {
     const home = document.getElementById('tab-home');
     if (!home || document.getElementById('unifiedAIStudioCard')) return;
@@ -7423,7 +7804,7 @@ function initModernBentoLayout() {
             <span style="font-size:10px; font-weight:800; color:var(--primary); background:var(--primary-light); padding:3px 8px; border-radius:20px;">4-in-1</span>
         </div>
         <div class="ai-studio-tabs">
-            <button class="ai-studio-tab active" onclick="switchAIStudioTab('pro', this)">👑 Custom Quiz</button>
+            <button class="ai-studio-tab active" onclick="switchAIStudioTab('pro', this)">🛠️ Custom Test</button>
             <button class="ai-studio-tab" onclick="switchAIStudioTab('coach', this)">🧠 AI Coach</button>
             <button class="ai-studio-tab" onclick="switchAIStudioTab('planner', this)">🗓️ Planner</button>
             <button class="ai-studio-tab" onclick="switchAIStudioTab('mocks', this)">🤖 Smart Mocks</button>
@@ -7494,23 +7875,33 @@ async function fetchData(user) {
         setupSessionSecurity(user.id, currentUser);
     }
 
-    try {
-        if(currentUserId !== "guest" && window.db && navigator.onLine) {
-            const userRef = window.db.ref('dsssb_presence/' + currentUserId);
-            userRef.update({ name: currentUser, id: currentUserId, state: 'online', lastActive: firebase.database.ServerValue.TIMESTAMP });
+   try {
+  // 🔥 Fetch Tests, Notes, Videos & Real Leaderboard parallel from GITHUB (ZERO FIREBASE COST) 🔥
+        const [testsGitHubData, notesData, videosData, githubLeaderboardData] = await Promise.all([
+            fetchGitHubJSON(GITHUB_TESTS_URL, 'cache_tests_github_v1', 30),
+            fetchGitHubJSON(GITHUB_NOTES_URL, 'cache_notes_github', 60),
+            fetchGitHubJSON(GITHUB_VIDEOS_URL, 'cache_videos_github', 60),
+            fetchGitHubJSON(GITHUB_LEADERBOARD_URL, 'cache_leaderboard_github_v1', 30)
+        ]);
+        window.REAL_GITHUB_LEADERBOARD = githubLeaderboardData || null;      
+
+        let testsSnap = { exists: () => false, val: () => ({}) };
+        if (testsGitHubData && typeof testsGitHubData === 'object' && Object.keys(testsGitHubData).length > 0) {
+            let normalizedTests = testsGitHubData;
+            if (Array.isArray(testsGitHubData)) {
+                normalizedTests = {};
+                testsGitHubData.forEach((item, idx) => {
+                    if (!item) return;
+                    const k = item.dbKey || item.id || ('test_' + idx);
+                    normalizedTests[k] = item;
+                });
+            }
+            testsSnap = { exists: () => true, val: () => normalizedTests };
+        } else {
+            // Safe fallback to Firebase ONLY if tests_list.json is not uploaded on GitHub yet
+            testsSnap = await fetchWithCache("dsssb_tests_db", "cache_tests_v2", 720)
+                .catch(() => ({ exists: () => false, val: () => ({}) }));
         }
-        
-       const [testsSnap] = await Promise.all([ 
-            fetchWithCache("dsssb_tests_db", "cache_tests_v2", 60)
-        ]).catch(e => {
-            console.error("Promise.all error:", e);
-            return [{exists:()=>false, val:()=>null}];
-        });
-
-        // 🔥 Fetch Notes and Videos from GITHUB ZERO COST 🔥
-        const notesData = await fetchGitHubJSON(GITHUB_NOTES_URL, 'cache_notes_github');
-        const videosData = await fetchGitHubJSON(GITHUB_VIDEOS_URL, 'cache_videos_github');
-
         // 🔥 PHASE 3.0: PRO MEMBERSHIP MANAGEMENT (FINAL) 🔥
         isPro = false;
         let proMembership = null;
@@ -7820,35 +8211,49 @@ async function fetchData(user) {
 
         document.getElementById('valTests').innerText = myTestCount;
 
-        // 🔥 SMART OFFLINE LEADERBOARD (ZERO COST) 🔥
-        let myOverallPercent = myTotalMaxMarks > 0 ? (myTotalScore / myTotalMaxMarks) * 100 : 0;
-        
-        // 1. Generate Fake Rank based on percentage
+        // 🏆 REAL GITHUB GLOBAL LEADERBOARD (ZERO FIREBASE COST) 🏆
+        let myOverallPercent = myTotalMaxMarks > 0 ? Math.max(0, Math.min(100, (myTotalScore / myTotalMaxMarks) * 100)) : 0;
+        const myHash = makePublicUidHash(currentUserId);
+        const lbPayload = window.REAL_GITHUB_LEADERBOARD;
+        let realLB = [];
+        let foundMeInLB = false;
+
+        if (lbPayload && Array.isArray(lbPayload.global)) {
+            lbPayload.global.forEach(entry => {
+                if (!entry || !entry.n) return;
+                const isMe = (entry.h === myHash);
+                if (isMe) foundMeInLB = true;
+                realLB.push({
+                    name: isMe ? currentUser : entry.n,
+                    avg: (isMe && myTestCount > 0) ? Math.max(parseFloat(entry.p) || 0, myOverallPercent) : (parseFloat(entry.p) || 0),
+                    tests: isMe ? Math.max(parseInt(entry.c) || 0, attemptedTestIds.size) : (parseInt(entry.c) || 1),
+                    isMe: isMe
+                });
+            });
+        }
+
+        if (myTestCount > 0 && !foundMeInLB) {
+            realLB.push({
+                name: currentUser,
+                avg: myOverallPercent,
+                tests: Math.max(1, attemptedTestIds.size),
+                isMe: true
+            });
+        }
+
+        realLB.sort((a, b) => {
+            if (b.avg !== a.avg) return b.avg - a.avg;
+            return (b.tests || 0) - (a.tests || 0);
+        });
+
         let myRank = '--';
-        if (myTestCount > 0) {
-            let simulatedRank = Math.max(1, Math.floor((100 - myOverallPercent) * 150));
-            simulatedRank += (currentUserId.length % 10); 
-            myRank = `#${simulatedRank}`;
+        const myIdx = realLB.findIndex(u => u.isMe);
+        if (myIdx !== -1) {
+            myRank = `#${myIdx + 1}`;
         }
         document.getElementById('valRank').innerText = myRank;
 
-        // 2. Generate Realistic Leaderboard Array
-        const dummyNames = ["Aman Kumar", "Priya Sharma", "Rahul Singh", "Neha Gupta", "Vikash Yadav", "Pooja Verma", "Deepak Chaudhary", "Anjali Singh", "Rohan Das", "Kajal Rajput", "Sanjay Tiwari", "Sneha Patil"];
-        let simulatedLB = [];
-        
-        dummyNames.forEach((name, i) => {
-            let fakeScore = 98 - (i * 1.5) - (Math.random() * 2); 
-            simulatedLB.push({ name: name, avg: fakeScore, isMe: false });
-        });
-
-        if (myTestCount > 0) {
-            simulatedLB.push({ name: currentUser, avg: myOverallPercent, isMe: true });
-        }
-
-        simulatedLB.sort((a,b) => b.avg - a.avg);
-
-        // Render the offline leaderboard
-        renderLeaderboard(simulatedLB);
+        renderLeaderboard(realLB, lbPayload ? lbPayload.updatedAt : null, lbPayload ? lbPayload.totalStudents : realLB.length);
 
         let chartAverages = []; 
         ['Maths', 'English', 'Hindi', 'GK', 'Reasoning'].forEach(cat => { 
@@ -8379,115 +8784,189 @@ function renderCharts(dataArr) {
     });
 }
 
-function renderLeaderboard(data) {
-    let html = ""; 
-    data.slice(0, 10).forEach((u, i) => { 
-        let badge = i===0?'🥇':i===1?'🥈':i===2?'🥉':`<div style="width:24px;height:24px;background:var(--border);border-radius:50%;display:grid;place-items:center;font-size:10px;">${i+1}</div>`; 
-        
-        let rankNameHTML = `<span style="font-weight:700;">${u.name}</span>`;
-        if (i === 0) rankNameHTML += ' <span style="font-size:10px; background:#fef08a; color:#854d0e; padding:2px 6px; border-radius:4px; font-weight:800; margin-top:2px; display:inline-block;">👑 Pro King</span>';
-        else if (i === 1) rankNameHTML += ' <span style="font-size:10px; background:#fed7aa; color:#9a3412; padding:2px 6px; border-radius:4px; font-weight:800; margin-top:2px; display:inline-block;">🎯 Sniper</span>';
-        else if (i === 2) rankNameHTML += ' <span style="font-size:10px; background:#fecaca; color:#991b1b; padding:2px 6px; border-radius:4px; font-weight:800; margin-top:2px; display:inline-block;">🔥 Veteran</span>';
-        
-        html += `<div class="rank-row" style="${u.isMe ? 'background:var(--primary-light); padding:15px; border-radius:12px; margin:5px 0;' : ''}">
-                    <span style="width:40px; font-weight:800; display:flex; align-items:center;">${badge}</span>
-                    <span style="flex:1; display:flex; flex-direction:column; justify-content:center;">${rankNameHTML}</span>
-                    <span style="color:var(--primary); font-weight:900; background:var(--bg-body); padding:4px 10px; border-radius:8px; align-self:center;">${Math.round(u.avg)} Pts</span>
-                </div>`; 
-    });
-    document.getElementById('leaderboardList').innerHTML = html || `<div style='text-align:center; padding:40px 20px; color:var(--text-muted);'>
-        <div style='font-size:50px; margin-bottom:10px;'>🚀</div>
-        <h3 style='color:var(--text-main); margin-bottom:5px; font-weight:800;'>Your journey starts here!</h3>
-        <p style='font-size:13px; font-weight:600;'>Attempt your first mock test to unlock your global rank.</p>
+function renderLeaderboard(data, updatedAt = null, totalStudents = 0) {
+    const container = document.getElementById('leaderboardList');
+    if (!container) return;
+
+    if (!data || data.length === 0) {
+        container.innerHTML = `<div style='text-align:center; padding:40px 20px; color:var(--text-muted);'>
+            <div style='font-size:50px; margin-bottom:10px;'>🚀</div>
+            <h3 style='color:var(--text-main); margin-bottom:5px; font-weight:800;'>Leaderboard Ready Soon!</h3>
+            <p style='font-size:13px; font-weight:600;'>Attempt a mock test to appear on the real leaderboard.</p>
+        </div>`;
+        return;
+    }
+
+    let syncInfo = updatedAt
+        ? `Updated ${new Date(updatedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })} • ${new Date(updatedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`
+        : 'Live Local Ranking';
+
+    let html = `<div style="display:flex; justify-content:space-between; align-items:center; background:var(--bg-card); border:1px solid var(--border); padding:10px 14px; border-radius:12px; margin-bottom:12px; font-size:11px; font-weight:700; color:var(--text-muted);">
+        <span>👥 ${Math.max(totalStudents || 0, data.length)} Ranked Students</span>
+        <span>🔄 ${syncInfo}</span>
     </div>`;
+
+    const topList = data.slice(0, 20);
+    let meRendered = false;
+
+    const buildRow = (u, rankNum) => {
+        const badge = rankNum === 1 ? '🥇' : rankNum === 2 ? '🥈' : rankNum === 3 ? '🥉' : `<div style="width:24px;height:24px;background:var(--border);border-radius:50%;display:grid;place-items:center;font-size:10px;">${rankNum}</div>`;
+        const safeName = String(u.name || 'Student').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        let rankTag = '';
+        if (rankNum === 1) rankTag = ' <span style="font-size:10px; background:#fef08a; color:#854d0e; padding:2px 6px; border-radius:4px; font-weight:800;">👑 Topper</span>';
+        else if (rankNum === 2) rankTag = ' <span style="font-size:10px; background:#fed7aa; color:#9a3412; padding:2px 6px; border-radius:4px; font-weight:800;">🎯 #2</span>';
+        else if (rankNum === 3) rankTag = ' <span style="font-size:10px; background:#fecaca; color:#991b1b; padding:2px 6px; border-radius:4px; font-weight:800;">🔥 #3</span>';
+
+        const youTag = u.isMe ? ' <span style="font-size:10px; background:var(--primary); color:#fff; padding:2px 6px; border-radius:4px; font-weight:800;">YOU</span>' : '';
+        const testsSub = u.tests ? `<span style="font-size:11px; color:var(--text-muted); font-weight:600; margin-top:2px;">📝 ${u.tests} Mock${u.tests > 1 ? 's' : ''}</span>` : '';
+
+        return `<div class="rank-row" style="${u.isMe ? 'background:var(--primary-light); padding:14px; border-radius:12px; margin:6px 0; border:1px solid var(--primary);' : 'padding:12px 8px;'}">
+            <span style="width:38px; font-weight:800; display:flex; align-items:center; justify-content:center;">${badge}</span>
+            <span style="flex:1; display:flex; flex-direction:column; justify-content:center; padding-left:6px;">
+                <span style="font-weight:800;">${safeName}${youTag}${rankTag}</span>
+                ${testsSub}
+            </span>
+            <span style="color:var(--primary); font-weight:900; background:var(--bg-body); padding:5px 10px; border-radius:8px; align-self:center; font-size:13px;">${parseFloat(u.avg || 0).toFixed(1)}%</span>
+        </div>`;
+    };
+
+    topList.forEach((u, i) => {
+        if (u.isMe) meRendered = true;
+        html += buildRow(u, i + 1);
+    });
+
+    if (!meRendered) {
+        const myIdx = data.findIndex(u => u.isMe);
+        if (myIdx !== -1) {
+            html += `<div style="text-align:center; color:var(--text-muted); padding:6px; letter-spacing:4px;">•••</div>`;
+            html += buildRow(data[myIdx], myIdx + 1);
+        }
+    }
+
+    container.innerHTML = html;
 }
 
-// 🔥 SMART OFFLINE TEST LEADERBOARD (ZERO COST) 🔥
+// 🏆 REAL GITHUB PER-TEST LEADERBOARD (ZERO FIREBASE COST) 🏆
 async function openTestLeaderboard(testId, testTitle) {
     document.getElementById('rankModalTitle').innerText = "🏆 " + testTitle;
     document.getElementById('testRankModal').style.display = 'flex';
-    document.getElementById('testRankBody').innerHTML = '<tr><td colspan="3" style="text-align:center; padding:20px;">Generating Ranks... ⏳</td></tr>';
+    document.getElementById('testRankBody').innerHTML = '<tr><td colspan="3" style="text-align:center; padding:20px;"><i class="fas fa-spinner fa-spin"></i> Loading Real Ranks...</td></tr>';
+
+    if (!window.REAL_GITHUB_LEADERBOARD) {
+        window.REAL_GITHUB_LEADERBOARD = await fetchGitHubJSON(GITHUB_LEADERBOARD_URL, 'cache_leaderboard_github_v1', 30);
+    }
 
     let myPermResultsStr = await getItemDB('dsssb_permanent_results_' + currentUserId);
     let myPermResults = myPermResultsStr ? JSON.parse(myPermResultsStr) : {};
-    
     let myScoreObj = null;
     Object.values(myPermResults).forEach(r => {
-        if (r.testId === testId) {
+        if (r && r.testId === testId) {
             if (!myScoreObj || parseFloat(r.score) > parseFloat(myScoreObj.score)) {
-                myScoreObj = r; 
+                myScoreObj = r;
             }
         }
     });
 
-    let testInfo = allTests.find(t => t.dbKey === testId) || {};
-    let maxScore = parseInt(testInfo.qs) || parseInt(testInfo.marks) || 20;
+    const myHash = makePublicUidHash(currentUserId);
+    const lbData = window.REAL_GITHUB_LEADERBOARD;
+    const testNode = lbData && lbData.tests && lbData.tests[testId] ? lbData.tests[testId] : null;
+    const syncedTop = testNode && Array.isArray(testNode.top) ? testNode.top : [];
 
     let ranks = [];
-    const dummyNames = ["Rohan", "Priya", "Amit", "Neha", "Vikas", "Pooja", "Deepak", "Anjali", "Sanjay", "Sneha"];
-    
-    dummyNames.forEach((name, i) => {
-        let fakeScore = maxScore - (i * (maxScore * 0.05)) - (Math.floor(Math.random() * 3));
-        if (fakeScore < 0) fakeScore = 0;
-        ranks.push({ name: name, score: parseFloat(fakeScore.toFixed(2)), isMe: false });
-    });
+    let foundMe = false;
 
-    if (myScoreObj) {
-        ranks.push({ name: currentUser, score: parseFloat(myScoreObj.score), isMe: true });
-    }
+    syncedTop.forEach(entry => {
+        const isMe = (entry.h === myHash);
+        let score = parseFloat(entry.s) || 0;
+        let timeTaken = parseInt(entry.t) || 0;
+        let acc = parseInt(entry.a) || 0;
 
-    ranks.sort((a,b) => b.score - a.score);
-    
-    let myRankIndex = -1;
-    let myData = null;
-    
-    ranks.forEach((r, index) => {
-        if(r.isMe) {
-            myRankIndex = index + 1; 
-            myData = r;
+        if (isMe) {
+            foundMe = true;
+            if (myScoreObj && parseFloat(myScoreObj.score) > score) {
+                score = parseFloat(myScoreObj.score);
+                timeTaken = parseInt(myScoreObj.timeTaken || myScoreObj.time) || timeTaken;
+                acc = Math.round(parseFloat(myScoreObj.accuracy) || acc);
+            }
         }
+
+        ranks.push({
+            name: isMe ? currentUser : (entry.n || 'Student'),
+            score: parseFloat(score.toFixed(2)),
+            timeTaken: timeTaken,
+            acc: acc,
+            isMe: isMe
+        });
     });
 
-    let html = "";
-    let top5 = ranks.slice(0, 5); 
-    let amIInTop5 = false;
-
-    top5.forEach((r, i) => {
-        let rankNum = i + 1;
-        if(r.isMe) amIInTop5 = true;
-        
-        let badge = rankNum === 1 ? '<span style="font-size:18px;">🥇</span>' : 
-                    rankNum === 2 ? '<span style="font-size:18px;">🥈</span>' : 
-                    rankNum === 3 ? '<span style="font-size:18px;">🥉</span>' : 
-                    `<div style="width:22px; height:22px; background:var(--border); border-radius:50%; display:grid; place-items:center; font-size:11px; margin:auto;">${rankNum}</div>`;
-        
-        let rowStyle = r.isMe ? 'background:var(--primary-light);' : '';
-        let nameText = r.isMe ? `${r.name} <b style="color:var(--primary); font-size:10px;">(You)</b>` : r.name;
-        
-        html += `<tr style="${rowStyle}">
-                    <td style="width: 50px; text-align:center;">${badge}</td>
-                    <td style="font-weight:700;">${nameText}</td>
-                    <td style="color:var(--primary); font-weight:900;">${r.score} Pts</td>
-                </tr>`;
-    });
-
-    if (myData && !amIInTop5) {
-        html += `<tr><td colspan="3" style="text-align:center; color:var(--text-muted); padding:8px; font-size:18px; letter-spacing:3px;">•••</td></tr>`;
-        html += `<tr style="background:var(--primary-light); border-top:2px solid var(--primary);">
-                    <td style="width: 50px; text-align:center; font-weight:900;">#${myRankIndex}</td>
-                    <td style="font-weight:800;">${myData.name} <b style="color:var(--primary); font-size:10px;">(You)</b></td>
-                    <td style="color:var(--primary); font-weight:900;">${myData.score} Pts</td>
-                </tr>`;
-    } 
-    else if (!myData) {
-        html += `<tr><td colspan="3" style="text-align:center; color:var(--text-muted); padding:8px; font-size:18px; letter-spacing:3px;">•••</td></tr>`;
-        html += `<tr>
-                    <td colspan="3" style="text-align:center; padding:15px 10px; font-size:12px; font-weight:700; color:#ea580c; background:#fff7ed; border-radius:0 0 8px 8px;">
-                        <i class="fas fa-lock" style="margin-right:5px;"></i> Aapne test nahi diya hai. Start Mock Test par click karein!
-                    </td>
-                </tr>`;
+    if (myScoreObj && !foundMe) {
+        ranks.push({
+            name: currentUser,
+            score: parseFloat((parseFloat(myScoreObj.score) || 0).toFixed(2)),
+            timeTaken: parseInt(myScoreObj.timeTaken || myScoreObj.time) || 0,
+            acc: Math.round(parseFloat(myScoreObj.accuracy) || 0),
+            isMe: true
+        });
     }
-    
+
+    ranks.sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (a.timeTaken === 0 && b.timeTaken === 0) return 0;
+        if (a.timeTaken === 0) return 1;
+        if (b.timeTaken === 0) return -1;
+        return a.timeTaken - b.timeTaken;
+    });
+
+    if (ranks.length === 0) {
+        document.getElementById('testRankBody').innerHTML = `<tr><td colspan="3" style="text-align:center; padding:25px; color:var(--text-muted); font-size:13px;">No submissions synced for this test yet. Be the first to set the top score! 🚀</td></tr>`;
+        return;
+    }
+
+    const fmtMinSec = (sec) => {
+        if (!sec || sec <= 0) return '';
+        const m = Math.floor(sec / 60);
+        const s = sec % 60;
+        return `${m}m ${String(s).padStart(2, '0')}s`;
+    };
+
+    const myRankIndex = ranks.findIndex(r => r.isMe) + 1;
+    const myData = myRankIndex > 0 ? ranks[myRankIndex - 1] : null;
+    const top10 = ranks.slice(0, 10);
+    let amIInTop10 = false;
+    let html = "";
+
+    const renderTr = (r, rankNum) => {
+        const badge = rankNum === 1 ? '<span style="font-size:18px;">🥇</span>' :
+                      rankNum === 2 ? '<span style="font-size:18px;">🥈</span>' :
+                      rankNum === 3 ? '<span style="font-size:18px;">🥉</span>' :
+                      `<div style="width:22px; height:22px; background:var(--border); border-radius:50%; display:grid; place-items:center; font-size:11px; margin:auto;">${rankNum}</div>`;
+        const safeName = String(r.name || 'Student').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const subMeta = [r.acc ? `🎯 ${r.acc}%` : '', fmtMinSec(r.timeTaken) ? `⏱ ${fmtMinSec(r.timeTaken)}` : ''].filter(Boolean).join(' • ');
+        const rowStyle = r.isMe ? 'background:var(--primary-light);' : '';
+        const nameText = r.isMe ? `${safeName} <b style="color:var(--primary); font-size:10px;">(You)</b>` : safeName;
+
+        return `<tr style="${rowStyle}">
+            <td style="width: 48px; text-align:center;">${badge}</td>
+            <td>
+                <div style="font-weight:700;">${nameText}</div>
+                ${subMeta ? `<div style="font-size:10px; color:var(--text-muted); margin-top:2px;">${subMeta}</div>` : ''}
+            </td>
+            <td style="color:var(--primary); font-weight:900; white-space:nowrap;">${r.score} Pts</td>
+        </tr>`;
+    };
+
+    top10.forEach((r, i) => {
+        if (r.isMe) amIInTop10 = true;
+        html += renderTr(r, i + 1);
+    });
+
+    if (myData && !amIInTop10) {
+        html += `<tr><td colspan="3" style="text-align:center; color:var(--text-muted); padding:6px; font-size:16px; letter-spacing:3px;">•••</td></tr>`;
+        html += renderTr(myData, myRankIndex);
+    } else if (!myData) {
+        html += `<tr><td colspan="3" style="text-align:center; padding:12px 10px; font-size:11px; font-weight:700; color:#ea580c; background:#fff7ed;">Attempt this mock test to see your rank here!</td></tr>`;
+    }
+
     document.getElementById('testRankBody').innerHTML = html;
 }
 
@@ -9209,14 +9688,12 @@ async function freeUpLocalSpace() {
 }
 
 async function sendBackupToTelegram() {
-    let tId = getSafeData('dsssb_user_id');
-    if (!tId || tId === "guest" || isNaN(tId)) {
-        return showToast("Telegram ID not found. Open app directly from Telegram Bot.", "warning");
-    }
+    // 🔥 APNA NAYA BOT TOKEN YAHAN PASTE KAREIN (Same as cbt.html)
+    const TELEGRAM_BOT_TOKEN = "9012283304:AAGJqdr_1nIZblQoNaAU4F8MhLdtPHJc684";
 
     const btn = document.getElementById('tgBackupBtn');
     const origText = btn.innerHTML;
-    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Sending to Telegram...';
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Preparing Backup...';
     btn.disabled = true;
 
     try {
@@ -9248,7 +9725,7 @@ async function sendBackupToTelegram() {
                 schemaVersion: "1.1",
                 timestamp: Date.now(),
                 userId: currentUserId,
-                appVersion: "2.0.0",
+                appVersion: typeof APP_VERSION !== 'undefined' ? APP_VERSION : "2.0.0",
                 idbRecords: Object.keys(idbData).length,
                 lsRecords: Object.keys(lsData).length
             },
@@ -9258,43 +9735,103 @@ async function sendBackupToTelegram() {
 
         let rawJsonStr = JSON.stringify(backupObj);
         const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rawJsonStr));
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+        const hashHex = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
         backupObj.integrityHash = hashHex;
 
         let finalJsonStr = JSON.stringify(backupObj);
-        let blob = new Blob([finalJsonStr], { type: "application/json" });
-        
         let dateStr = new Date().toISOString().split('T')[0];
         let fileName = `DSSSB_Backup_${dateStr}.dsssbbackup`;
+        let blob = new Blob([finalJsonStr], { type: "application/json" });
+        let backupFile = new File([blob], fileName, { type: "application/json" });
 
-        let formData = new FormData();
-        formData.append("chat_id", tId);
-        formData.append("document", blob, fileName);
-        formData.append("caption", "🛡️ Your PYQ Notes Backup is here!\n\nKeep this file safe. You can use it to restore your complete progress anytime without relying on the cloud.");
+        // Step 1: Real Telegram Chat ID check (Mobile Number nahi!)
+        let tgChatId = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initDataUnsafe && window.Telegram.WebApp.initDataUnsafe.user)
+            ? String(window.Telegram.WebApp.initDataUnsafe.user.id)
+            : (getSafeData('dsssb_telegram_chat_id') || "");
 
-        const TELEGRAM_BOT_TOKEN = "8486464606:AAFT_Bd0P2HYqKNPjCm3s7TGgfM4HWmOYvs";
-        const response = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument`, {
-            method: "POST",
-            body: formData
-        });
+        // Step 2: Agar Chat ID saved nahi hai, toh 1 baar poochhein (ya Cancel karne par Direct Share karein)
+        if (!tgChatId) {
+            const entered = prompt(
+                "Apna Telegram Numeric Chat ID daalein (Mobile Number nahi).\n\nChat ID kaise milegi:\n1. Pehle hamare Bot par /start bhejein\n2. @userinfobot se apna numeric ID copy karein\n\n(Ya Cancel dabakar seedha Telegram Saved Messages par Share karein)"
+            );
+            if (entered && /^\d{5,15}$/.test(entered.trim())) {
+                tgChatId = entered.trim();
+                setSafeData('dsssb_telegram_chat_id', tgChatId);
+            }
+        }
 
-        if (!response.ok) throw new Error("Could not reach Telegram API");
+        // Step 3: Bot API ke through send karein (agar valid Chat ID aur Token available ho)
+        let sentViaBot = false;
+        if (tgChatId && TELEGRAM_BOT_TOKEN && !TELEGRAM_BOT_TOKEN.includes("PASTE_YOUR_NEW")) {
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Sending to Telegram...';
+            let formData = new FormData();
+            formData.append("chat_id", tgChatId);
+            formData.append("document", blob, fileName);
+            formData.append("caption", `🛡️ PYQ Notes Backup (${dateStr})\n👤 ${currentUser} (${currentUserId})\n\nIs file ko Saved Messages mein safe rakhein.`);
 
-        setSafeData('dsssb_last_backup_date', Date.now());
-        showToast("Backup sent to Telegram successfully! 🚀", "success");
-        
-        document.getElementById('lastBackupText').innerText = `Last backed up: Just Now`;
-        if (typeof checkBackupReminder === 'function') checkBackupReminder();
+            try {
+                const response = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument`, {
+                    method: "POST",
+                    body: formData
+                });
+                const resJson = await response.json().catch(() => ({}));
 
+                if (response.ok && resJson.ok) {
+                    sentViaBot = true;
+                } else {
+                    const desc = (resJson.description || "").toLowerCase();
+                    if (desc.includes("chat not found") || desc.includes("bot can't initiate") || desc.includes("blocked")) {
+                        removeSafeData('dsssb_telegram_chat_id');
+                        showToast("Pehle Telegram Bot ko /start bhejein, ya Share se save karein!", "warning");
+                    } else if (desc.includes("unauthorized")) {
+                        showToast("Bot Token galat hai! Naya token update karein.", "error");
+                        return;
+                    }
+                }
+            } catch (netErr) {
+                // Network/ISP ne api.telegram.org block kiya -> Direct Share fallback chalega
+            }
+        }
+
+        // Step 4: Fallback — Direct Mobile Share Sheet (1 tap mein Telegram -> Saved Messages)
+        if (!sentViaBot) {
+            if (navigator.canShare && navigator.canShare({ files: [backupFile] })) {
+                await navigator.share({
+                    title: 'PYQ Notes Backup',
+                    text: 'Save this backup to Telegram Saved Messages',
+                    files: [backupFile]
+                });
+                sentViaBot = true;
+            } else {
+                // Desktop fallback: auto-download file so student can drop it in Telegram
+                let dlUrl = URL.createObjectURL(blob);
+                let a = document.createElement('a');
+                a.href = dlUrl;
+                a.download = fileName;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(dlUrl);
+                showToast("Backup downloaded! Isse Telegram Saved Messages mein forward kar dein 📁", "info");
+                sentViaBot = true;
+            }
+        }
+
+        if (sentViaBot) {
+            setSafeData('dsssb_last_backup_date', Date.now());
+            showToast("Backup Saved Successfully! 🚀", "success");
+            document.getElementById('lastBackupText').innerText = `Last backed up: Just Now`;
+            if (typeof checkBackupReminder === 'function') checkBackupReminder();
+        }
     } catch (err) {
-        showToast("Telegram Send Failed: " + err.message, "error");
+        if (err && err.name !== 'AbortError') {
+            showToast("Backup Failed: " + err.message, "error");
+        }
     } finally {
         btn.innerHTML = origText;
         btn.disabled = false;
     }
 }
-
 function renderBackupInfo(backupObj) {
     let box = document.getElementById('backupInfoBox');
     let sizeKB = (JSON.stringify(backupObj).length / 1024).toFixed(1);
